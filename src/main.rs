@@ -27,8 +27,6 @@ pub extern "C" fn _start() -> ! {
     println!("Welcome to Habre");
     #[cfg(test)]
     test_main();
-    unsafe {
-        core::arch::asm!("int3");
-    }
+
     loop {}
 }

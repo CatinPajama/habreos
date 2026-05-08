@@ -66,6 +66,9 @@ pub fn test_panic_handler(info: &PanicInfo) -> ! {
 #[cfg(test)]
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
+    use crate::interrupt::IDT;
+
+    IDT.lock().init();
     test_main();
     loop {}
 }

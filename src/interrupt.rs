@@ -87,3 +87,10 @@ struct InterruptStackFrame {
 extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
     println!("Breakpoint \n{:#?}", stack_frame);
 }
+
+#[test_case]
+fn test_breakpoint_exception() {
+    unsafe {
+        core::arch::asm!("int3");
+    }
+}
