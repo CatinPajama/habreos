@@ -3,6 +3,7 @@ use core::ptr::{read_volatile, write_volatile};
 use lazy_static::lazy_static;
 use spin::Mutex;
 
+use crate::interrupt::without_interrupts;
 use crate::serial_println;
 // use volatile::Volatile;
 
@@ -161,7 +162,7 @@ macro_rules! println {
 }
 #[doc(hidden)]
 pub fn _print(args: fmt::Arguments) {
-    WRITER.lock().write_fmt(args).unwrap()
+    without_interrupts(|| WRITER.lock().write_fmt(args).unwrap());
 }
 
 #[test_case]

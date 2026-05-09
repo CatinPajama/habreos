@@ -11,6 +11,7 @@ pub mod gdt;
 pub mod interrupt;
 pub mod pic;
 mod port;
+pub mod registers;
 mod serial;
 pub mod vga_buffer;
 

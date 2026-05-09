@@ -1,9 +1,30 @@
+use crate::registers::rflag;
 use crate::{pic::PIC, print};
 use core::arch::asm;
 
 use crate::println;
 use lazy_static::lazy_static;
 use spin::Mutex;
+
+pub fn enable() {
+    unsafe { asm!("sti") }
+}
+
+pub fn are_interrupts_enabled() -> bool {
+    let rflag = rflag::Rflag::read();
+    rflag.0 & rflag::RflagDescription::InterruptEnableFlag as u64 != 0
+}
+
+pub fn without_interrupts<F: FnOnce()>(f: F) {
+    let interrupt_enabled = are_interrupts_enabled();
+    if interrupt_enabled {
+        unsafe { asm!("cli") }
+    }
+    f();
+    if interrupt_enabled {
+        enable();
+    }
+}
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -80,7 +101,7 @@ extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
 }
 
 extern "x86-interrupt" fn timer_handler(_stack_frame: InterruptStackFrame) {
-    print!(".");
+    // print!(".");
     PIC.lock().pic_send_eoi(0x20);
 }
 
