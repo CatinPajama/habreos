@@ -1,25 +1,4 @@
 use core::arch::asm;
-/*
-pub struct Port {
-    port: u16,
-}
-
-impl Port {
-    pub fn new(port: u16) -> Port {
-        Port { port }
-    }
-    pub fn write(&mut self, val: u32) {
-        unsafe {
-            asm!(
-                "out dx, eax",
-                in("dx") self.port,
-                in("eax") val
-            )
-        }
-    }
-    pub fn read()
-}
-*/
 use core::marker::PhantomData;
 
 pub struct Port<T: PortIO> {
@@ -91,4 +70,8 @@ impl PortIO for u32 {
         }
         value
     }
+}
+
+pub unsafe fn outb(port: u16, data: u8) {
+    unsafe { PortIO::write(port, data) };
 }
