@@ -31,39 +31,28 @@ impl Idt {
     fn new() -> Idt {
         let buffer = [IdtEntry::default(); 256];
         let mut idt = Idt(buffer);
-        idt.add(3);
+        idt.add(3, breakpoint_handler as u64);
+        idt.add(8, double_fault_handler as u64);
         idt
     }
-    fn add(&mut self, vec_no: u8) {
-        let fptr = breakpoint_handler as u64;
+    fn add(&mut self, vec_no: u8, fptr: u64) {
         let fptr_top = (fptr >> 32) as u32;
         let fptr_middle = (fptr >> 16) as u16;
         let fptr_lower = fptr as u16;
         self.0[vec_no as usize] = IdtEntry {
             fptr_lower,
             gdt_selector: 0x08,
-            options: 0x8E00,
+            options: 0x8E01,
             fptr_middle,
             fptr_top,
             reserved: 0,
         }
     }
-    /*
-    pub fn init(&mut self) {
-        unsafe {
-            asm!(
-                "lidt [{}]",     // Load IDT from the address in the register
-                in(reg) &idtr,   // Pass the address of the idtr struct
-                options(readonly, nostack, preserves_flags)
-            );
-            core::arch::asm!("sti");
-        }
-    }
-    */
+
     pub fn init(&self) {
         let idtr = Idtr {
             limit: 4095,
-            base: self as *const _ as u64,
+            base: &raw const *self as u64,
         };
 
         unsafe {
@@ -86,6 +75,13 @@ struct InterruptStackFrame {
 
 extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
     println!("Breakpoint \n{:#?}", stack_frame);
+}
+
+extern "x86-interrupt" fn double_fault_handler(
+    stack_frame: InterruptStackFrame,
+    _error_code: u64,
+) -> ! {
+    panic!("Double Fault Occurred \n{:#?}", stack_frame);
 }
 
 #[test_case]

@@ -5,7 +5,7 @@
 #![reexport_test_harness_main = "test_main"]
 
 use core::panic::PanicInfo;
-use habre::{interrupt::IDT, println, test_panic_handler, test_runner};
+use habre::{gdt::GDT, interrupt::IDT, println, test_panic_handler, test_runner};
 
 #[cfg(not(test))]
 #[panic_handler]
@@ -24,9 +24,16 @@ fn panic(info: &PanicInfo) -> ! {
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
     IDT.lock().init();
+    GDT.lock().init();
     println!("Welcome to Habre");
     #[cfg(test)]
     test_main();
 
+    fn stack_overflow() {
+        stack_overflow(); // for each recursion, the return address is pushed
+    }
+
+    // trigger a stack overflow
+    stack_overflow();
     loop {}
 }

@@ -7,6 +7,7 @@
 
 use crate::port::Port;
 use core::panic::PanicInfo;
+pub mod gdt;
 pub mod interrupt;
 mod port;
 mod serial;
