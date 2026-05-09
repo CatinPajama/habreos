@@ -101,7 +101,7 @@ extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
 }
 
 extern "x86-interrupt" fn timer_handler(_stack_frame: InterruptStackFrame) {
-    // print!(".");
+    print!(".");
     PIC.lock().pic_send_eoi(0x20);
 }
 

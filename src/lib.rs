@@ -6,7 +6,7 @@
 #![reexport_test_harness_main = "test_main"]
 
 use crate::port::Port;
-use core::panic::PanicInfo;
+use core::{arch::asm, panic::PanicInfo};
 pub mod gdt;
 pub mod interrupt;
 pub mod pic;
@@ -14,6 +14,8 @@ mod port;
 pub mod registers;
 mod serial;
 pub mod vga_buffer;
+
+use crate::{gdt::GDT, interrupt::IDT, pic::PIC};
 
 pub trait Testable {
     fn run(&self) -> ();
@@ -63,15 +65,28 @@ pub fn test_panic_handler(info: &PanicInfo) -> ! {
     serial_println!("[failed]\n");
     serial_println!("Error: {}\n", info);
     exit_qemu(QemuExitCode::Failed);
-    loop {}
+    halt();
+}
+
+pub fn init() {
+    IDT.lock().init();
+    GDT.lock().init();
+    PIC.lock().init(0x20, 0x28);
+    interrupt::enable();
+}
+
+pub fn halt() -> ! {
+    loop {
+        unsafe {
+            asm!("hlt");
+        }
+    }
 }
 
 #[cfg(test)]
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
-    use crate::interrupt::IDT;
-
-    IDT.lock().init();
+    init();
     test_main();
     loop {}
 }
