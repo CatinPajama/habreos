@@ -9,6 +9,7 @@ use crate::port::Port;
 use core::{arch::asm, panic::PanicInfo};
 pub mod gdt;
 pub mod interrupt;
+pub mod keyboard;
 pub mod pic;
 mod port;
 pub mod registers;

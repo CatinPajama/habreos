@@ -1,3 +1,5 @@
+use crate::keyboard::KEYBOARD;
+use crate::port::PortIO;
 use crate::registers::rflag;
 use crate::{pic::PIC, print};
 use core::arch::asm;
@@ -56,6 +58,7 @@ impl Idt {
         idt.add(3, breakpoint_handler as *const () as u64);
         idt.add(8, double_fault_handler as *const () as u64);
         idt.add(0x20, timer_handler as *const () as u64);
+        idt.add(0x21, keyboard_interrupt_handler as *const () as u64);
         idt
     }
     fn add(&mut self, vec_no: u8, fptr: u64) {
@@ -103,6 +106,12 @@ extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
 extern "x86-interrupt" fn timer_handler(_stack_frame: InterruptStackFrame) {
     print!(".");
     PIC.lock().pic_send_eoi(0x20);
+}
+
+extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStackFrame) {
+    print!(".");
+    KEYBOARD.lock().write();
+    PIC.lock().pic_send_eoi(0x21);
 }
 
 extern "x86-interrupt" fn double_fault_handler(
