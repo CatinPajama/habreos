@@ -1,4 +1,4 @@
-use crate::port::{Port, PortIO};
+use crate::port::PortIO;
 use lazy_static::lazy_static;
 use spin::Mutex;
 pub struct Serial {
@@ -16,28 +16,28 @@ impl Serial {
     }
     fn init_serial(port: u16) {
         unsafe {
-            PortIO::write(port + 1, 0x00 as u8);
-            PortIO::write(port + 3, 0x80 as u8);
-            PortIO::write(port + 0, 0x03 as u8);
-            PortIO::write(port + 1, 0x00 as u8);
-            PortIO::write(port + 3, 0x03 as u8);
-            PortIO::write(port + 2, 0xC7 as u8);
-            PortIO::write(port + 4, 0x0B as u8);
-            PortIO::write(port + 4, 0x1E as u8);
-            PortIO::write(port + 0, 0xAE as u8);
+            PortIO::write(port + 1, 0x00_u8);
+            PortIO::write(port + 3, 0x80_u8);
+            PortIO::write(port, 0x03_u8);
+            PortIO::write(port + 1, 0x00_u8);
+            PortIO::write(port + 3, 0x03_u8);
+            PortIO::write(port + 2, 0xC7_u8);
+            PortIO::write(port + 4, 0x0B_u8);
+            PortIO::write(port + 4, 0x1E_u8);
+            PortIO::write(port, 0xAE_u8);
 
-            let data: u8 = PortIO::read(port + 0);
-            if data != 0xAE as u8 {
+            let data: u8 = PortIO::read(port);
+            if data != 0xAE_u8 {
                 panic!("Error reading port {}", port);
             }
 
-            PortIO::write(port + 4, 0x0F as u8);
+            PortIO::write(port + 4, 0x0F_u8);
         }
     }
 
     fn _serial_received(port: u16) -> bool {
         let received: u8 = unsafe { PortIO::read(port + 5) };
-        return received & 1 == 1;
+        received & 1 == 1
     }
 
     fn read(&self) -> u8 {
@@ -47,7 +47,7 @@ impl Serial {
 
     fn is_transmit_empty(port: u16) -> bool {
         let received: u8 = unsafe { PortIO::read(port + 5) };
-        return received & 0x20 > 0;
+        received & 0x20 > 0
     }
 
     fn write_serial(&self, a: u8) {

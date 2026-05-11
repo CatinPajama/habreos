@@ -4,7 +4,6 @@ use lazy_static::lazy_static;
 use spin::Mutex;
 
 use crate::interrupt::without_interrupts;
-use crate::serial_println;
 // use volatile::Volatile;
 
 #[repr(u8)]
@@ -60,7 +59,7 @@ impl Buffer {
         }
     }
     fn read(&mut self, row: usize, col: usize) -> ScreenChar {
-        unsafe { read_volatile(&mut self.chars[row][col]) }
+        unsafe { read_volatile(&self.chars[row][col]) }
     }
 }
 

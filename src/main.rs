@@ -4,9 +4,12 @@
 #![test_runner(test_runner)]
 #![reexport_test_harness_main = "test_main"]
 
-use core::{arch::asm, panic::PanicInfo};
-use habre::{gdt::GDT, interrupt::IDT, pic::PIC, println, test_panic_handler, test_runner};
-use habre::{halt, init, interrupt};
+use core::panic::PanicInfo;
+use habre::println;
+use habre::{halt, init};
+
+#[cfg(test)]
+use habre::test_runner;
 
 #[cfg(not(test))]
 #[panic_handler]
@@ -18,6 +21,8 @@ fn panic(info: &PanicInfo) -> ! {
 #[cfg(test)]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    use habre::test_panic_handler;
+
     test_panic_handler(&info);
 }
 

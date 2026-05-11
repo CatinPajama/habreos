@@ -1,7 +1,6 @@
 use crate::keyboard::KEYBOARD;
-use crate::port::PortIO;
+use crate::pic::PIC;
 use crate::registers::rflag;
-use crate::{pic::PIC, print};
 use core::arch::asm;
 
 use crate::println;
@@ -14,7 +13,10 @@ pub fn enable() {
 
 pub fn are_interrupts_enabled() -> bool {
     let rflag = rflag::Rflag::read();
-    rflag.0 & rflag::RflagDescription::InterruptEnableFlag as u64 != 0
+
+    rflag
+        .flags()
+        .contains(rflag::RflagFlags::InterruptEnableFlag)
 }
 
 pub fn without_interrupts<F: FnOnce()>(f: F) {
@@ -51,21 +53,40 @@ pub struct Idtr {
     pub base: u64,
 }
 
+#[repr(C)]
+enum InterruptVectorNumber {
+    Breakpoint = 3,
+    DoubleFault = 8,
+    Timer = 0x20,
+    Keyboard = 0x21,
+}
 impl Idt {
     fn new() -> Idt {
         let buffer = [IdtEntry::default(); 256];
         let mut idt = Idt(buffer);
-        idt.add(3, breakpoint_handler as *const () as u64);
-        idt.add(8, double_fault_handler as *const () as u64);
-        idt.add(0x20, timer_handler as *const () as u64);
-        idt.add(0x21, keyboard_interrupt_handler as *const () as u64);
+        idt.add(
+            InterruptVectorNumber::Breakpoint,
+            breakpoint_handler as *const () as u64,
+        );
+        idt.add(
+            InterruptVectorNumber::DoubleFault,
+            double_fault_handler as *const () as u64,
+        );
+        idt.add(
+            InterruptVectorNumber::Timer,
+            timer_handler as *const () as u64,
+        );
+        idt.add(
+            InterruptVectorNumber::Keyboard,
+            keyboard_interrupt_handler as *const () as u64,
+        );
         idt
     }
-    fn add(&mut self, vec_no: u8, fptr: u64) {
+    fn add(&mut self, vector: InterruptVectorNumber, fptr: u64) {
         let fptr_top = (fptr >> 32) as u32;
         let fptr_middle = (fptr >> 16) as u16;
         let fptr_lower = fptr as u16;
-        self.0[vec_no as usize] = IdtEntry {
+        self.0[vector as usize] = IdtEntry {
             fptr_lower,
             gdt_selector: 0x08,
             options: 0x8E01,
@@ -77,7 +98,7 @@ impl Idt {
 
     pub fn init(&self) {
         let idtr = Idtr {
-            limit: 4095,
+            limit: size_of::<Idt>() as u16 - 1,
             base: &raw const *self as u64,
         };
 
@@ -104,12 +125,11 @@ extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
 }
 
 extern "x86-interrupt" fn timer_handler(_stack_frame: InterruptStackFrame) {
-    print!(".");
+    // print!(".");
     PIC.lock().pic_send_eoi(0x20);
 }
 
 extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStackFrame) {
-    print!(".");
     KEYBOARD.lock().write();
     PIC.lock().pic_send_eoi(0x21);
 }

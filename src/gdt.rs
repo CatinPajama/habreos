@@ -1,6 +1,9 @@
+use bitflags::bitflags;
 use core::arch::asm;
+use core::mem::size_of;
 use lazy_static::lazy_static;
 use spin::Mutex;
+
 #[repr(C, packed)]
 #[derive(Default)]
 struct TaskStateSegment {
@@ -14,24 +17,75 @@ struct TaskStateSegment {
 }
 
 const DOUBLE_FAULT_IST_INDEX: u16 = 0;
-lazy_static! {
-    static ref TSS: TaskStateSegment = {
-        let mut tss = TaskStateSegment::default();
-        tss.interrupt_stack_table[DOUBLE_FAULT_IST_INDEX as usize] = {
-            const STACK_SIZE: usize = 4096 * 5;
 
-            unsafe {
-                static mut STACK: [u8; STACK_SIZE] = [0; STACK_SIZE];
-                let stack_start = &raw const STACK as u64;
-                stack_start + STACK_SIZE as u64
-            }
-        };
-        tss
-    };
-    pub static ref GDT: Mutex<GlobalDescriptorTable> = Mutex::new(GlobalDescriptorTable::new());
+bitflags! {
+    #[derive(Clone, Copy, Debug)]
+    pub struct GdtEntryFlags: u64 {
+        const LIMIT_0_15      = 0xFFFF;
+        const BASE_0_23       = 0xFF_FFFF << 16;
+        const ACCESSED        = 1 << 40;
+        const RW              = 1 << 41;
+        const DIRECTION       = 1 << 42;
+        const EXECUTABLE      = 1 << 43;
+        const DESCRIPTOR_TYPE = 1 << 44;
+        const DPL_RING_0      = 0;
+        const DPL_RING_1      = 1 << 45;
+        const DPL_RING_2      = 2 << 45;
+        const DPL_RING_3      = 3 << 45;
+        const PRESENT         = 1 << 47;
+        const LIMIT_16_19     = 0xF << 48;
+        const LONG_MODE       = 1 << 53;
+        const DB              = 1 << 54;
+        const GRANULARITY     = 1 << 55;
+        const BASE_24_31      = 0xFF << 56;
+
+        const KERNEL_CODE =
+            Self::DESCRIPTOR_TYPE.bits()
+            | Self::PRESENT.bits()
+            | Self::RW.bits()
+            | Self::EXECUTABLE.bits()
+            | Self::LONG_MODE.bits()
+            | Self::ACCESSED.bits()
+            | Self::LIMIT_0_15.bits()
+            | Self::LIMIT_16_19.bits()
+            | Self::GRANULARITY.bits();
+
+        const KERNEL_DATA =
+            Self::DESCRIPTOR_TYPE.bits()
+            | Self::PRESENT.bits()
+            | Self::RW.bits()
+            | Self::ACCESSED.bits()
+            | Self::LIMIT_0_15.bits()
+            | Self::LIMIT_16_19.bits()
+            | Self::GRANULARITY.bits();
+    }
 }
 
+#[derive(Clone, Copy, Default, Debug)]
 #[repr(transparent)]
+pub struct GdtEntry(u64);
+
+impl GdtEntry {
+    pub const fn from_flags(flags: GdtEntryFlags) -> Self {
+        GdtEntry(flags.bits())
+    }
+
+    pub fn tss_low(base: u64, limit: u32) -> Self {
+        let mut raw: u64 = 0;
+        raw |= (limit & 0xFFFF) as u64;
+        raw |= ((base & 0xFF_FFFF) as u64) << 16;
+        raw |= 0x89_u64 << 40;
+        raw |= (((limit >> 16) & 0x0F) as u64) << 48;
+        raw |= (((base >> 24) & 0xFF) as u64) << 56;
+        GdtEntry(raw)
+    }
+
+    pub fn tss_high(base: u64) -> Self {
+        GdtEntry((base >> 32) & 0xFFFF_FFFF)
+    }
+}
+
+#[repr(C, align(8))]
 pub struct GlobalDescriptorTable([GdtEntry; 4]);
 
 #[repr(C, packed)]
@@ -40,47 +94,35 @@ pub struct Gdtr {
     pub base: u64,
 }
 
+lazy_static! {
+    static ref TSS: TaskStateSegment = {
+        let mut tss = TaskStateSegment::default();
+        tss.interrupt_stack_table[DOUBLE_FAULT_IST_INDEX as usize] = {
+            const STACK_SIZE: usize = 4096 * 5;
+            static mut STACK: [u8; STACK_SIZE] = [0; STACK_SIZE];
+            let stack_start = &raw const STACK as u64;
+            stack_start + STACK_SIZE as u64
+        };
+        tss
+    };
+    pub static ref GDT: Mutex<GlobalDescriptorTable> = Mutex::new(GlobalDescriptorTable::new());
+}
+
 impl GlobalDescriptorTable {
     fn new() -> GlobalDescriptorTable {
-        let buffer = [GdtEntry::default(); 4];
-        let mut gdt = GlobalDescriptorTable(buffer);
-        let kernel_code = GdtEntry {
-            limit: 0xFFFF,
-            base_lower: [0, 0, 0],
-            access: 0x9A,
-            limit_flags: 0xAF,
-            base_upper: 0,
-        };
-        gdt.0[1] = kernel_code;
+        let mut gdt = GlobalDescriptorTable([GdtEntry::default(); 4]);
+
+        gdt.0[1] = GdtEntry::from_flags(GdtEntryFlags::KERNEL_CODE);
 
         let tss_base = (&raw const *TSS) as u64;
-        let tss_limit = (core::mem::size_of::<TaskStateSegment>() - 1) as u32;
+        let tss_limit = (size_of::<TaskStateSegment>() - 1) as u32;
 
-        gdt.0[2] = GdtEntry {
-            limit: (tss_limit & 0xFFFF) as u16,
-            base_lower: [
-                (tss_base & 0xFF) as u8,
-                ((tss_base >> 8) & 0xFF) as u8,
-                ((tss_base >> 16) & 0xFF) as u8,
-            ],
-            access: 0x89,
-            limit_flags: ((tss_limit >> 16) & 0x0F) as u8,
-            base_upper: ((tss_base >> 24) & 0xFF) as u8,
-        };
+        gdt.0[2] = GdtEntry::tss_low(tss_base, tss_limit);
+        gdt.0[3] = GdtEntry::tss_high(tss_base);
 
-        gdt.0[3] = GdtEntry {
-            limit: ((tss_base >> 32) & 0xFFFF) as u16,
-            base_lower: [
-                ((tss_base >> 48) & 0xFF) as u8,
-                ((tss_base >> 56) & 0xFF) as u8,
-                0,
-            ],
-            access: 0,
-            limit_flags: 0,
-            base_upper: 0,
-        };
         gdt
     }
+
     pub fn init(&self) {
         let gdtr = Gdtr {
             limit: size_of::<Self>() as u16 - 1,
@@ -100,20 +142,10 @@ impl GlobalDescriptorTable {
                 "2:",
                 tmp = out(reg) _,
             );
-            core::arch::asm!(
+            asm!(
                 "ltr {0:x}",
                 in(reg) 0x10
             );
         }
     }
-}
-
-#[repr(C, packed)]
-#[derive(Default, Copy, Clone)]
-struct GdtEntry {
-    limit: u16,
-    base_lower: [u8; 3],
-    access: u8,
-    limit_flags: u8,
-    base_upper: u8,
 }
