@@ -1,9 +1,10 @@
 use crate::keyboard::KEYBOARD;
 use crate::pic::PIC;
-use crate::registers::rflag;
+use crate::registers::cr2::ErrorCode;
+use crate::registers::{cr2, rflag};
 use core::arch::asm;
 
-use crate::println;
+use crate::{halt, println};
 use lazy_static::lazy_static;
 use spin::Mutex;
 
@@ -59,6 +60,7 @@ enum InterruptVectorNumber {
     DoubleFault = 8,
     Timer = 0x20,
     Keyboard = 0x21,
+    PageFault = 0xE,
 }
 impl Idt {
     fn new() -> Idt {
@@ -79,6 +81,10 @@ impl Idt {
         idt.add(
             InterruptVectorNumber::Keyboard,
             keyboard_interrupt_handler as *const () as u64,
+        );
+        idt.add(
+            InterruptVectorNumber::PageFault,
+            page_fault_handler as *const () as u64,
         );
         idt
     }
@@ -139,6 +145,15 @@ extern "x86-interrupt" fn double_fault_handler(
     _error_code: u64,
 ) -> ! {
     panic!("Double Fault Occurred \n{:#?}", stack_frame);
+}
+
+extern "x86-interrupt" fn page_fault_handler(stack_frame: InterruptStackFrame, error_code: u32) {
+    println!("EXCEPTION: PAGE FAULT");
+    println!("Accessed Address: {:x}", cr2::read());
+
+    println!("Error Code: {:?}", error_code);
+    println!("{:#?}", stack_frame);
+    halt();
 }
 
 #[test_case]

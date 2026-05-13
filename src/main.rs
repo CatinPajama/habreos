@@ -4,7 +4,11 @@
 #![test_runner(test_runner)]
 #![reexport_test_harness_main = "test_main"]
 
+use bootloader::BootInfo;
 use core::panic::PanicInfo;
+use habre::page::{
+    BootInfoFrameAllocator, PhysFrame, active_level_4_table, map_page, translate_addr,
+};
 use habre::println;
 use habre::{halt, init};
 
@@ -27,10 +31,29 @@ fn panic(info: &PanicInfo) -> ! {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _start() -> ! {
+pub extern "C" fn _start(boot_info: &'static BootInfo) -> ! {
     init();
-    println!("Welcome to Habre");
+    // println!("Welcome to Habre");
     #[cfg(test)]
     test_main();
+
+    let phys_mem_offset = boot_info.physical_memory_offset;
+    let mut boot_info_frame_allocator =
+        unsafe { BootInfoFrameAllocator::init(&boot_info.memory_map) };
+    map_page(
+        0,
+        PhysFrame::new(0xb8000),
+        &mut boot_info_frame_allocator,
+        phys_mem_offset,
+    );
+    let l4_table = unsafe { active_level_4_table(phys_mem_offset) };
+    for (i, entry) in l4_table.iter().enumerate() {
+        if !entry.is_unused() {
+            println!("L4 Entry {}: {:?}", i, entry);
+        }
+    }
+
+    let page_ptr: *mut u64 = core::ptr::null_mut::<u64>();
+    unsafe { page_ptr.offset(400).write_volatile(0x_f021_f077_f065_f04e) };
     halt();
 }

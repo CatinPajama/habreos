@@ -5,11 +5,15 @@
 #![test_runner(crate::test_runner)]
 #![reexport_test_harness_main = "test_main"]
 
+#[cfg(test)]
+use bootloader::BootInfo;
+
 use crate::port::Port;
 use core::{arch::asm, panic::PanicInfo};
 pub mod gdt;
 pub mod interrupt;
 pub mod keyboard;
+pub mod page;
 pub mod pic;
 mod port;
 pub mod registers;
@@ -86,8 +90,8 @@ pub fn halt() -> ! {
 
 #[cfg(test)]
 #[unsafe(no_mangle)]
-pub extern "C" fn _start() -> ! {
+pub extern "C" fn _start(boot_info: &'static BootInfo) -> ! {
     init();
     test_main();
-    loop {}
+    halt();
 }

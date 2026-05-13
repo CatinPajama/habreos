@@ -37,3 +37,42 @@ pub mod rflag {
         }
     }
 }
+
+pub mod cr2 {
+    use core::arch::asm;
+    pub fn read() -> u64 {
+        let val;
+        unsafe { asm!("mov {0}, cr2", out(reg) val) };
+        val
+    }
+    #[derive(Debug)]
+    pub enum ErrorCode {
+        Present,
+        Write,
+        User,
+        ReservedWrite,
+        InstructionFetch,
+        ProtectionKey,
+        ShadowStack,
+        SoftwareGuardExt,
+    }
+}
+
+pub mod cr3 {
+    use bitflags::bitflags;
+    use core::arch::asm;
+    pub fn read() -> (u64, Cr3Flags) {
+        let mut val;
+        unsafe { asm!("mov {0}, cr3", out(reg) val) };
+        let phys_addr = val & 0x000F_FFFF_FFFF_F000;
+        let flags = Cr3Flags::from_bits_truncate(val);
+
+        (phys_addr, flags)
+    }
+    bitflags! {
+        pub struct Cr3Flags : u64 {
+            const WRITE_THROUGH = 1 << 3;
+            const CACHE_DISABLE = 1 << 4;
+        }
+    }
+}
