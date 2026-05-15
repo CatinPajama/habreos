@@ -5,10 +5,7 @@ use core::{
 };
 
 use bitflags::bitflags;
-use bootloader::{
-    BootInfo,
-    bootinfo::{MemoryMap, MemoryRegionType},
-};
+use limine::{memory_map, response::MemoryMapResponse};
 
 use crate::registers::cr3;
 #[repr(align(4096))]
@@ -142,7 +139,7 @@ pub fn translate_addr(virt_addr: u64, phy_mem_offset: u64) -> Option<u64> {
 }
 
 pub struct BootInfoFrameAllocator {
-    memory_map: &'static MemoryMap,
+    memory_map: &'static MemoryMapResponse,
     next: usize,
 }
 
@@ -163,24 +160,20 @@ impl PhysFrame {
 }
 
 impl BootInfoFrameAllocator {
-    pub unsafe fn init(memory_map: &'static MemoryMap) -> Self {
+    pub unsafe fn init(memory_map: &'static MemoryMapResponse) -> Self {
         BootInfoFrameAllocator {
             memory_map,
             next: 0,
         }
     }
+
     fn usable_frames(&self) -> impl Iterator<Item = PhysFrame> {
-        let usable_regions = self
-            .memory_map
+        self.memory_map
+            .entries()
             .iter()
-            .filter(|r| r.region_type == MemoryRegionType::Usable);
-
-        let frame_addresses =
-            usable_regions.flat_map(|f| (f.range.start_frame_number..f.range.end_frame_number));
-
-        frame_addresses.map(|f| PhysFrame {
-            start_address: f * 4096,
-        })
+            .filter(|r| r.entry_type == memory_map::EntryType::USABLE)
+            .flat_map(|r| (r.base..r.base + r.length).step_by(4096))
+            .map(|f| PhysFrame { start_address: f })
     }
     pub fn allocate_frame(&mut self) -> Option<PhysFrame> {
         let frame = self.usable_frames().nth(self.next);

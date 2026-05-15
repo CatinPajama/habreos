@@ -86,7 +86,7 @@ impl GdtEntry {
 }
 
 #[repr(C, align(8))]
-pub struct GlobalDescriptorTable([GdtEntry; 4]);
+pub struct GlobalDescriptorTable([GdtEntry; 5]);
 
 #[repr(C, packed)]
 pub struct Gdtr {
@@ -105,21 +105,18 @@ lazy_static! {
         };
         tss
     };
-    pub static ref GDT: Mutex<GlobalDescriptorTable> = Mutex::new(GlobalDescriptorTable::new());
+    pub static ref GDT: GlobalDescriptorTable = GlobalDescriptorTable::new();
 }
 
 impl GlobalDescriptorTable {
     fn new() -> GlobalDescriptorTable {
-        let mut gdt = GlobalDescriptorTable([GdtEntry::default(); 4]);
-
+        let mut gdt = GlobalDescriptorTable([GdtEntry::default(); 5]);
         gdt.0[1] = GdtEntry::from_flags(GdtEntryFlags::KERNEL_CODE);
-
+        gdt.0[2] = GdtEntry::from_flags(GdtEntryFlags::KERNEL_DATA);
         let tss_base = (&raw const *TSS) as u64;
         let tss_limit = (size_of::<TaskStateSegment>() - 1) as u32;
-
-        gdt.0[2] = GdtEntry::tss_low(tss_base, tss_limit);
-        gdt.0[3] = GdtEntry::tss_high(tss_base);
-
+        gdt.0[3] = GdtEntry::tss_low(tss_base, tss_limit);
+        gdt.0[4] = GdtEntry::tss_high(tss_base);
         gdt
     }
 
@@ -142,9 +139,20 @@ impl GlobalDescriptorTable {
                 "2:",
                 tmp = out(reg) _,
             );
+
+            asm!(
+                "mov ax, 0x00",
+                "mov ds, ax",
+                "mov es, ax",
+                "mov fs, ax",
+                "mov gs, ax",
+                "mov ss, ax",
+                out("ax") _,
+                options(nostack, preserves_flags),
+            );
             asm!(
                 "ltr {0:x}",
-                in(reg) 0x10
+                in(reg) 0x18
             );
         }
     }

@@ -5,9 +5,6 @@
 #![test_runner(crate::test_runner)]
 #![reexport_test_harness_main = "test_main"]
 
-#[cfg(test)]
-use bootloader::BootInfo;
-
 extern crate alloc;
 use crate::port::Port;
 use core::{arch::asm, panic::PanicInfo};
@@ -20,7 +17,8 @@ pub mod pic;
 mod port;
 pub mod registers;
 mod serial;
-pub mod vga_buffer;
+// pub mod vga_buffer;
+pub mod framebuffer;
 
 use crate::{gdt::GDT, interrupt::IDT, pic::PIC};
 
@@ -76,8 +74,8 @@ pub fn test_panic_handler(info: &PanicInfo) -> ! {
 }
 
 pub fn init() {
-    IDT.lock().init();
-    GDT.lock().init();
+    GDT.init();
+    IDT.init();
     PIC.lock().init(0x20, 0x28);
     interrupt::enable();
 }
@@ -92,7 +90,7 @@ pub fn halt() -> ! {
 
 #[cfg(test)]
 #[unsafe(no_mangle)]
-pub extern "C" fn _start(boot_info: &'static BootInfo) -> ! {
+pub extern "C" fn _start() -> ! {
     init();
     test_main();
     halt();

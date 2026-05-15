@@ -45,7 +45,7 @@ struct IdtEntry {
 pub struct Idt([IdtEntry; 256]);
 
 lazy_static! {
-    pub static ref IDT: Mutex<Idt> = Mutex::new(Idt::new());
+    pub static ref IDT: Idt = Idt::new();
 }
 
 #[repr(C, packed)]
