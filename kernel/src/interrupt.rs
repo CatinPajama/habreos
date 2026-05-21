@@ -69,33 +69,39 @@ impl Idt {
         idt.add(
             InterruptVectorNumber::Breakpoint,
             breakpoint_handler as *const () as u64,
+            0xEE00,
         );
         idt.add(
             InterruptVectorNumber::DoubleFault,
             double_fault_handler as *const () as u64,
+            0x8E01,
         );
         idt.add(
             InterruptVectorNumber::Timer,
             timer_handler as *const () as u64,
+            0x8E00,
         );
+
         idt.add(
             InterruptVectorNumber::Keyboard,
             keyboard_interrupt_handler as *const () as u64,
+            0x8E00,
         );
         idt.add(
             InterruptVectorNumber::PageFault,
             page_fault_handler as *const () as u64,
+            0x8E00,
         );
         idt
     }
-    fn add(&mut self, vector: InterruptVectorNumber, fptr: u64) {
+    fn add(&mut self, vector: InterruptVectorNumber, fptr: u64, options: u16) {
         let fptr_top = (fptr >> 32) as u32;
         let fptr_middle = (fptr >> 16) as u16;
         let fptr_lower = fptr as u16;
         self.0[vector as usize] = IdtEntry {
             fptr_lower,
             gdt_selector: 0x08,
-            options: 0x8E01,
+            options,
             fptr_middle,
             fptr_top,
             reserved: 0,
@@ -119,11 +125,11 @@ impl Idt {
 #[repr(C)]
 #[derive(Debug)]
 struct InterruptStackFrame {
-    ss: u64,
-    rsp: u64,
-    rflags: u64,
-    cs: u64,
     rip: u64,
+    cs: u64,
+    rflags: u64,
+    rsp: u64,
+    ss: u64,
 }
 
 extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {

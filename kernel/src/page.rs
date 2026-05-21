@@ -7,7 +7,7 @@ use core::{
 use bitflags::bitflags;
 use limine::{memory_map, response::MemoryMapResponse};
 
-use crate::registers::cr3;
+use crate::{println, registers::cr3};
 #[repr(align(4096))]
 pub struct PageTable {
     entries: [PageTableEntry; 512],
@@ -74,7 +74,7 @@ impl fmt::Debug for PageTableEntry {
 }
 
 bitflags! {
-    #[derive(Debug)]
+    #[derive(Debug,Clone, Copy)]
     pub struct PageTableEntryFlags: u64 {
         const PRESENT =         1;
         const WRITABLE =        1 << 1;
@@ -89,13 +89,13 @@ bitflags! {
     }
 }
 
-pub unsafe fn active_level_4_table(phy_mem_offset: u64) -> &'static mut PageTable {
+pub unsafe fn active_level_4_table(phys_mem_offset: u64) -> &'static mut PageTable {
     let (page_table_addr, _) = cr3::read();
-    unsafe { addr_to_page_table(page_table_addr, phy_mem_offset) }
+    unsafe { addr_to_page_table(page_table_addr, phys_mem_offset) }
 }
 
-unsafe fn addr_to_page_table(phy_addr: u64, phy_mem_offset: u64) -> &'static mut PageTable {
-    let virt_addr = phy_mem_offset + phy_addr;
+unsafe fn addr_to_page_table(phys_addr: u64, phys_mem_offset: u64) -> &'static mut PageTable {
+    let virt_addr = phys_mem_offset + phys_addr;
     unsafe { &mut *(virt_addr as *mut PageTable) as &mut PageTable }
 }
 
@@ -107,13 +107,13 @@ fn get_page_indices(virt_addr: u64) -> impl Iterator<Item = u64> {
         .map(move |i| (virt_addr >> (12 + i * 9)) & MASK)
 }
 
-pub fn translate_addr(virt_addr: u64, phy_mem_offset: u64) -> Option<u64> {
+pub fn translate_addr(virt_addr: u64, phys_mem_offset: u64) -> Option<u64> {
     let offset = virt_addr & 0xFFF;
 
     let (mut addr, _) = cr3::read();
 
     for (level, idx) in get_page_indices(virt_addr).enumerate() {
-        let page_table = unsafe { addr_to_page_table(addr, phy_mem_offset) };
+        let page_table = unsafe { addr_to_page_table(addr, phys_mem_offset) };
         let entry = &page_table[idx as usize];
         if entry.is_unused() {
             return None;
@@ -186,30 +186,35 @@ pub fn map_page(
     page: u64,
     frame: PhysFrame,
     boot_info_frame_allocator: &mut BootInfoFrameAllocator,
-    phy_mem_offset: u64,
+    phys_mem_offset: u64,
+    flags: PageTableEntryFlags,
 ) {
-    let mut page_table = unsafe { active_level_4_table(phy_mem_offset) };
+    let mut page_table = unsafe { active_level_4_table(phys_mem_offset) };
     let indices = get_page_indices(page);
     for (i, page_idx) in indices.enumerate() {
         let entry = &mut page_table[page_idx as usize];
         if i == 3 {
-            entry.set_addr(
-                frame.start_address,
-                PageTableEntryFlags::PRESENT | PageTableEntryFlags::WRITABLE,
-            );
+            if !entry.is_unused() {
+                panic!("Cannot map to used frame");
+            }
+            entry.set_addr(frame.start_address, flags);
         } else {
             if entry.is_unused() {
                 let new_frame = boot_info_frame_allocator.allocate_frame().unwrap();
                 entry.set_addr(
                     new_frame.start_address,
-                    PageTableEntryFlags::PRESENT | PageTableEntryFlags::WRITABLE,
+                    PageTableEntryFlags::PRESENT
+                        | PageTableEntryFlags::WRITABLE
+                        | PageTableEntryFlags::USER_ACCESSIBLE,
                 );
-                let virt_addr_frame = new_frame.start_address + phy_mem_offset;
+                let virt_addr_frame = new_frame.start_address + phys_mem_offset;
                 let table = unsafe { &mut *(virt_addr_frame as *mut PageTable) as &mut PageTable };
                 table.zero();
+            } else if entry.flags().contains(PageTableEntryFlags::HUGE_PAGE) {
+                panic!("Doesn't support huge page");
             }
 
-            page_table = unsafe { addr_to_page_table(entry.addr(), phy_mem_offset) };
+            page_table = unsafe { addr_to_page_table(entry.addr(), phys_mem_offset) };
         }
     }
     unsafe {

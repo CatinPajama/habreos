@@ -39,31 +39,36 @@ bitflags! {
         const GRANULARITY     = 1 << 55;
         const BASE_24_31      = 0xFF << 56;
 
-        const KERNEL_CODE =
+        const COMMON =
             Self::DESCRIPTOR_TYPE.bits()
             | Self::PRESENT.bits()
             | Self::RW.bits()
-            | Self::EXECUTABLE.bits()
-            | Self::LONG_MODE.bits()
             | Self::ACCESSED.bits()
             | Self::LIMIT_0_15.bits()
             | Self::LIMIT_16_19.bits()
             | Self::GRANULARITY.bits();
 
-        const KERNEL_DATA =
-            Self::DESCRIPTOR_TYPE.bits()
-            | Self::PRESENT.bits()
-            | Self::RW.bits()
-            | Self::ACCESSED.bits()
-            | Self::LIMIT_0_15.bits()
-            | Self::LIMIT_16_19.bits()
-            | Self::GRANULARITY.bits();
+        const KERNEL_CODE = Self::COMMON.bits()
+            | Self::EXECUTABLE.bits()
+            | Self::LONG_MODE.bits();
+
+        const KERNEL_DATA = Self::COMMON.bits();
+
+
+        const USER_CODE_32 = Self::COMMON.bits()
+            | Self::EXECUTABLE.bits()
+            | Self::DPL_RING_3.bits()
+            | Self::DB.bits();
+
+        const USER_CODE_64 = Self::KERNEL_CODE.bits() | Self::DPL_RING_3.bits();
+
+        const USER_DATA = Self::KERNEL_DATA.bits() | Self::DPL_RING_3.bits();
     }
 }
 
 #[derive(Clone, Copy, Default, Debug)]
 #[repr(transparent)]
-pub struct GdtEntry(u64);
+pub struct GdtEntry(pub u64);
 
 impl GdtEntry {
     pub const fn from_flags(flags: GdtEntryFlags) -> Self {
@@ -86,7 +91,7 @@ impl GdtEntry {
 }
 
 #[repr(C, align(8))]
-pub struct GlobalDescriptorTable([GdtEntry; 5]);
+pub struct GlobalDescriptorTable(pub [GdtEntry; 7]);
 
 #[repr(C, packed)]
 pub struct Gdtr {
@@ -103,6 +108,13 @@ lazy_static! {
             let stack_start = &raw const STACK as u64;
             stack_start + STACK_SIZE as u64
         };
+        tss.privilege_stack_table[0] = { // ring 0 stack
+            const STACK_SIZE: usize = 4096 * 5;
+            static mut STACK: [u8; STACK_SIZE] = [0; STACK_SIZE];
+            let stack_start = &raw const STACK as u64;
+            stack_start + STACK_SIZE as u64
+        };
+
         tss
     };
     pub static ref GDT: GlobalDescriptorTable = GlobalDescriptorTable::new();
@@ -110,13 +122,20 @@ lazy_static! {
 
 impl GlobalDescriptorTable {
     fn new() -> GlobalDescriptorTable {
-        let mut gdt = GlobalDescriptorTable([GdtEntry::default(); 5]);
+        let mut gdt = GlobalDescriptorTable([GdtEntry::default(); 7]);
+
         gdt.0[1] = GdtEntry::from_flags(GdtEntryFlags::KERNEL_CODE);
         gdt.0[2] = GdtEntry::from_flags(GdtEntryFlags::KERNEL_DATA);
+
         let tss_base = (&raw const *TSS) as u64;
         let tss_limit = (size_of::<TaskStateSegment>() - 1) as u32;
         gdt.0[3] = GdtEntry::tss_low(tss_base, tss_limit);
         gdt.0[4] = GdtEntry::tss_high(tss_base);
+
+        // gdt.0[5] = GdtEntry::from_flags(GdtEntryFlags::USER_CODE_32);
+        gdt.0[5] = GdtEntry::from_flags(GdtEntryFlags::USER_DATA);
+        gdt.0[6] = GdtEntry::from_flags(GdtEntryFlags::USER_CODE_64);
+
         gdt
     }
 

@@ -7,14 +7,16 @@
 extern crate alloc;
 use alloc::boxed::Box;
 use alloc::vec;
+use alloc::vec::Vec;
+use core::alloc::GlobalAlloc;
 use core::panic::PanicInfo;
-use habre::allocator::{
-    ALLOCATOR, HEAP_SIZE, HEAP_START, LinkNode, heap_allocator_init, init_heap,
-};
+use habre::allocator::{self, ALLOCATOR, HEAP_SIZE, HEAP_START, LinkNode, init_heap};
 use habre::page::{
-    BootInfoFrameAllocator, PhysFrame, active_level_4_table, map_page, translate_addr,
+    BootInfoFrameAllocator, PageTableEntryFlags, PhysFrame, active_level_4_table, map_page,
+    translate_addr,
 };
 use habre::println;
+use habre::userspace::{exec_fn_in_userspace, jmp_to_usermode, user_fn};
 use habre::{halt, init};
 
 #[cfg(test)]
@@ -76,24 +78,15 @@ unsafe extern "C" fn kmain() -> ! {
     let phys_mem_offset = hhdm.offset();
 
     let mut boot_info_frame_allocator = unsafe { BootInfoFrameAllocator::init(memory_map) };
+
     init_heap(&mut boot_info_frame_allocator, phys_mem_offset);
-    let node: &'static mut LinkNode = heap_allocator_init(HEAP_START, HEAP_SIZE);
-    ALLOCATOR.lock().head = Some(node);
+    ALLOCATOR.lock().init();
 
-    let a = vec![1, 2, 3, 4, 5];
-    for i in a.iter() {
-        println!("{}", i);
-    }
-    let b = vec![1, 2, 3, 4, 5];
-    for i in b.iter() {
-        println!("{}", i);
-    }
-    drop(a);
-    drop(b);
-    let c = vec![1, 2, 3, 4, 5];
-    for i in c {
-        println!("{}", i);
-    }
+    exec_fn_in_userspace(
+        user_fn as u64,
+        &mut boot_info_frame_allocator,
+        phys_mem_offset,
+    );
 
-    halt();
+    halt()
 }

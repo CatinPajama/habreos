@@ -17,6 +17,7 @@ pub mod pic;
 mod port;
 pub mod registers;
 mod serial;
+pub mod userspace;
 // pub mod vga_buffer;
 pub mod framebuffer;
 
