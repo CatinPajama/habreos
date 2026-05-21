@@ -16,7 +16,7 @@ use habre::page::{
     translate_addr,
 };
 use habre::println;
-use habre::userspace::{exec_fn_in_userspace, jmp_to_usermode, user_fn};
+use habre::userspace::{exec_fn_in_userspace, init_syscalls, jmp_to_usermode, user_fn};
 use habre::{halt, init};
 
 #[cfg(test)]
@@ -61,6 +61,7 @@ fn panic(info: &PanicInfo) -> ! {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn kmain() -> ! {
     init();
+    init_syscalls();
     let fb_response = FRAMEBUFFER_REQUEST
         .get_response()
         .expect("no framebuffer from limine");
