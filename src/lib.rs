@@ -8,8 +8,10 @@
 #[cfg(test)]
 use bootloader::BootInfo;
 
+extern crate alloc;
 use crate::port::Port;
 use core::{arch::asm, panic::PanicInfo};
+pub mod allocator;
 pub mod gdt;
 pub mod interrupt;
 pub mod keyboard;
