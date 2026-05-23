@@ -1,12 +1,10 @@
 use crate::keyboard::KEYBOARD;
 use crate::pic::PIC;
-use crate::registers::cr2::ErrorCode;
 use crate::registers::{cr2, rflag};
 use core::arch::asm;
 
 use crate::{halt, println};
 use lazy_static::lazy_static;
-use spin::Mutex;
 
 pub fn enable() {
     unsafe { asm!("sti") }

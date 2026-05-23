@@ -5,18 +5,12 @@
 #![reexport_test_harness_main = "test_main"]
 
 extern crate alloc;
-use alloc::boxed::Box;
-use alloc::vec;
-use alloc::vec::Vec;
-use core::alloc::GlobalAlloc;
 use core::panic::PanicInfo;
-use habre::allocator::{self, ALLOCATOR, HEAP_SIZE, HEAP_START, LinkNode, init_heap};
-use habre::page::{
-    BootInfoFrameAllocator, PageTableEntryFlags, PhysFrame, active_level_4_table, map_page,
-    translate_addr,
-};
+use habre::allocator::{ALLOCATOR, init_heap};
+use habre::page::BootInfoFrameAllocator;
+use habre::page::PHYS_MEM_OFFSET;
 use habre::println;
-use habre::userspace::{exec_fn_in_userspace, init_syscalls, jmp_to_usermode, user_fn};
+use habre::userspace::{exec_fn_in_userspace, init_syscalls, userspace_prog_2};
 use habre::{halt, init};
 
 #[cfg(test)]
@@ -76,17 +70,18 @@ unsafe extern "C" fn kmain() -> ! {
 
     let hhdm = HHDM_REQUEST.get_response().expect("no HHDM response");
 
-    let phys_mem_offset = hhdm.offset();
+    PHYS_MEM_OFFSET
+        .set(hhdm.offset())
+        .expect("PHYS MEM OFFSET HAS ALREADY BEEN SET!");
 
-    let mut boot_info_frame_allocator = unsafe { BootInfoFrameAllocator::init(memory_map) };
+    let mut boot_info_frame_allocator = BootInfoFrameAllocator::init(memory_map);
 
-    init_heap(&mut boot_info_frame_allocator, phys_mem_offset);
+    init_heap(&mut boot_info_frame_allocator);
     ALLOCATOR.lock().init();
 
     exec_fn_in_userspace(
-        user_fn as u64,
+        userspace_prog_2 as *const () as u64,
         &mut boot_info_frame_allocator,
-        phys_mem_offset,
     );
 
     halt()

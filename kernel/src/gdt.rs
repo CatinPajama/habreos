@@ -2,7 +2,6 @@ use bitflags::bitflags;
 use core::arch::asm;
 use core::mem::size_of;
 use lazy_static::lazy_static;
-use spin::Mutex;
 
 #[repr(C, packed)]
 #[derive(Default)]
@@ -78,10 +77,10 @@ impl GdtEntry {
     pub fn tss_low(base: u64, limit: u32) -> Self {
         let mut raw: u64 = 0;
         raw |= (limit & 0xFFFF) as u64;
-        raw |= ((base & 0xFF_FFFF) as u64) << 16;
+        raw |= (base & 0xFF_FFFF) << 16;
         raw |= 0x89_u64 << 40;
         raw |= (((limit >> 16) & 0x0F) as u64) << 48;
-        raw |= (((base >> 24) & 0xFF) as u64) << 56;
+        raw |= ((base >> 24) & 0xFF) << 56;
         GdtEntry(raw)
     }
 

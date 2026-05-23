@@ -160,7 +160,7 @@ pub fn init(response: &FramebufferResponse) {
         .expect("No framebuffers found");
 
     let info = FbInfo {
-        addr: fb.addr() as *mut u8,
+        addr: fb.addr(),
         width: fb.width() as usize,
         height: fb.height() as usize,
         pitch: fb.pitch() as usize,

@@ -1,12 +1,10 @@
 use core::{
     alloc::{GlobalAlloc, Layout},
-    ptr::{NonNull, null_mut},
+    ptr::NonNull,
 };
 
-use spin::Mutex;
-
 use crate::{
-    page::{BootInfoFrameAllocator, PageTableEntryFlags, map_page},
+    page::{BootInfoFrameAllocator, Page, PageSize4KB, PageTableEntryFlags, VirtAddr},
     println,
 };
 pub const HEAP_START: usize = 0x_4444_4444_0000;
@@ -23,19 +21,18 @@ impl<A> Locked<A> {
         }
     }
 
-    pub fn lock(&self) -> spin::MutexGuard<A> {
+    pub fn lock(&'_ self) -> spin::MutexGuard<'_, A> {
         self.inner.lock()
     }
 }
 
-pub fn init_heap(frame_allocator: &mut BootInfoFrameAllocator, phys_mem_offset: u64) {
+pub fn init_heap(frame_allocator: &mut BootInfoFrameAllocator) {
     for page_start in (HEAP_START..(HEAP_START + HEAP_SIZE)).step_by(4096) {
         let frame = frame_allocator.allocate_frame().unwrap();
-        map_page(
-            page_start as u64,
+        let page = Page::<PageSize4KB>::new(VirtAddr(page_start as u64));
+        page.map_page(
             frame,
             frame_allocator,
-            phys_mem_offset,
             PageTableEntryFlags::PRESENT
                 | PageTableEntryFlags::WRITABLE
                 | PageTableEntryFlags::USER_ACCESSIBLE,
@@ -48,14 +45,16 @@ pub struct LinkNode {
     next: Option<NonNull<LinkNode>>,
 }
 
-impl LinkNode {
-    pub fn new() -> LinkNode {
+impl Default for LinkNode {
+    fn default() -> Self {
         LinkNode {
             size: HEAP_SIZE,
             next: None,
         }
     }
+}
 
+impl LinkNode {
     fn start(&self) -> usize {
         self as *const LinkNode as usize
     }
@@ -269,19 +268,9 @@ unsafe impl GlobalAlloc for Locked<FreeList> {
         let (size, _) = aligned_layout(layout);
         let mut cursor = guard.cursor().unwrap();
         unsafe {
-            node.write(LinkNode {
-                size: size,
-                next: None,
-            });
-            loop {
-                match cursor.insert(&mut *node) {
-                    Some(cursor_) => {
-                        cursor = cursor_.next().unwrap();
-                    }
-                    None => {
-                        break;
-                    }
-                }
+            node.write(LinkNode { size, next: None });
+            while let Some(cursor_) = cursor.insert(&mut *node) {
+                cursor = cursor_.next().unwrap();
             }
         }
     }
