@@ -9,7 +9,7 @@ override USER_VARIABLE = $(if $(filter $(origin $(1)),default undefined),$(eval 
 $(call USER_VARIABLE,KARCH,x86_64)
 
 # Default user QEMU flags. These are appended to the QEMU command calls.
-$(call USER_VARIABLE,QEMUFLAGS,-m 2G)
+$(call USER_VARIABLE,QEMUFLAGS,-m 2G -enable-kvm)
 
 override IMAGE_NAME := template-$(KARCH)
 
@@ -147,9 +147,6 @@ limine/limine:
 	git clone https://github.com/limine-bootloader/limine.git --branch=v10.x-binary --depth=1
 	$(MAKE) -C limine
 
-.PHONY: kernel
-kernel:
-	$(MAKE) -C kernel
 
 $(IMAGE_NAME).iso: limine/limine kernel
 	rm -rf iso_root
@@ -230,3 +227,22 @@ clean:
 distclean: clean
 	$(MAKE) -C kernel distclean
 	rm -rf limine ovmf
+
+.PHONY: kernel
+kernel:
+ifndef SKIP_KERNEL_BUILD
+	$(MAKE) -C kernel
+endif
+
+.PHONY: test
+test: limine/limine edk2-ovmf
+	cd kernel  && cargo test --lib
+	$(MAKE) $(IMAGE_NAME).iso SKIP_KERNEL_BUILD=1
+		qemu-system-x86_64 \
+		-M q35 \
+		-drive if=pflash,unit=0,format=raw,file=edk2-ovmf/ovmf-code-x86_64.fd,readonly=on \
+		-cdrom $(IMAGE_NAME).iso \
+		-serial stdio \
+		-display none\
+		-device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+		$(QEMUFLAGS)

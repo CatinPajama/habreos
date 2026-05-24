@@ -31,7 +31,7 @@ endif
 # Default target.
 .PHONY: all
 all:
-	RUSTFLAGS="-C relocation-model=static" cargo build --target $(RUST_TARGET) --profile $(RUST_PROFILE)
+	RUSTFLAGS="-C relocation-model=static" cargo build --target $(RUST_TARGET) --profile $(RUST_PROFILE) --all-targets
 	cp target/$(RUST_TARGET)/$(RUST_PROFILE_SUBDIR)/$$(cd target/$(RUST_TARGET)/$(RUST_PROFILE_SUBDIR) && find -maxdepth 1 -perm -111 -type f) kernel
 
 # Remove object files and the final executable.
@@ -42,3 +42,9 @@ clean:
 
 .PHONY: distclean
 distclean: clean
+
+
+.PHONY: test
+test:
+	cp $(ARGS) kernel
+	RUSTFLAGS="-C relocation-model=static" cargo test --lib --target $(RUST_TARGET) --profile $(RUST_PROFILE) --no-run
