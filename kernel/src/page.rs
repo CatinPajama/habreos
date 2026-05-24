@@ -1,14 +1,20 @@
+use bitvec::{order::Lsb0, slice::BitSlice};
 use core::{
     cell::UnsafeCell,
     fmt,
     marker::PhantomData,
     ops::{Add, Index, IndexMut},
 };
+use lazy_static::lazy_static;
+use spin::Mutex;
 
 use bitflags::bitflags;
-use limine::{memory_map, response::MemoryMapResponse};
+use limine::{
+    memory_map::{self, EntryType},
+    response::MemoryMapResponse,
+};
 
-use crate::registers::cr3;
+use crate::{println, registers::cr3};
 
 #[repr(transparent)]
 #[derive(Clone, Copy)]
@@ -50,12 +56,12 @@ impl PageTableEntry {
     fn set_unused(&mut self) {
         self.0 = 0;
     }
-    fn create_new_table<'a>(
+    fn create_new_table<'a, A: FrameAllocator>(
         &mut self,
-        boot_info_frame_allocator: &mut BootInfoFrameAllocator,
+        frame_allocator: &mut A,
     ) -> &'a mut PageTable {
         assert!(self.is_unused());
-        let new_frame = boot_info_frame_allocator.allocate_frame().unwrap();
+        let new_frame = frame_allocator.allocate().unwrap();
         self.set_addr(
             new_frame.start_address,
             PageTableEntryFlags::PRESENT
@@ -223,11 +229,6 @@ pub fn get_page_table_indices(addr: VirtAddr) -> [usize; 4] {
 
 pub static PHYS_MEM_OFFSET: SafeOnceCell<u64> = SafeOnceCell::new();
 
-pub struct BootInfoFrameAllocator {
-    memory_map: &'static MemoryMapResponse,
-    next: usize,
-}
-
 #[derive(Debug)]
 pub struct PhysFrame<Size: PageSize = PageSize4KB> {
     start_address: u64,
@@ -289,10 +290,10 @@ pub fn translate_virt_addr_to_phys(virt_addr: VirtAddr) -> Option<PhysAddr> {
 }
 
 impl Page<PageSize1GB> {
-    pub fn map_page(
+    pub fn map_page<A: FrameAllocator>(
         self,
         frame: PhysFrame<PageSize1GB>,
-        boot_info_frame_allocator: &mut BootInfoFrameAllocator,
+        frame_allocator: &mut A,
         mut flags: PageTableEntryFlags,
     ) -> bool {
         flags |= PageTableEntryFlags::HUGE_PAGE;
@@ -300,7 +301,7 @@ impl Page<PageSize1GB> {
         let [t4i, t3i, _, _] = get_page_table_indices(self.addr);
 
         let t4 = active_level_4_table();
-        let t3 = walk_or_create(t4, boot_info_frame_allocator, t4i);
+        let t3 = walk_or_create(t4, frame_allocator, t4i);
 
         let entry = &mut t3[t3i];
 
@@ -317,10 +318,10 @@ impl Page<PageSize1GB> {
 }
 
 impl Page<PageSize2MB> {
-    pub fn map_page(
+    pub fn map_page<A: FrameAllocator>(
         self,
         frame: PhysFrame<PageSize2MB>,
-        boot_info_frame_allocator: &mut BootInfoFrameAllocator,
+        frame_allocator: &mut A,
         mut flags: PageTableEntryFlags,
     ) -> bool {
         flags |= PageTableEntryFlags::HUGE_PAGE;
@@ -328,8 +329,8 @@ impl Page<PageSize2MB> {
 
         let t4 = active_level_4_table();
 
-        let t3 = walk_or_create(t4, boot_info_frame_allocator, t4i);
-        let t2 = walk_or_create(t3, boot_info_frame_allocator, t3i);
+        let t3 = walk_or_create(t4, frame_allocator, t4i);
+        let t2 = walk_or_create(t3, frame_allocator, t3i);
         let entry = &mut t2[t2i];
         if entry.is_unused() {
             entry.set_addr(frame.start_address, flags);
@@ -344,17 +345,17 @@ impl Page<PageSize2MB> {
 }
 
 impl Page<PageSize4KB> {
-    pub fn map_page(
+    pub fn map_page<A: FrameAllocator>(
         self,
         frame: PhysFrame<PageSize4KB>,
-        boot_info_frame_allocator: &mut BootInfoFrameAllocator,
+        frame_allocator: &mut A,
         flags: PageTableEntryFlags,
     ) -> bool {
         let [t4i, t3i, t2i, t1i] = get_page_table_indices(self.addr);
         let t4 = active_level_4_table();
-        let t3 = walk_or_create(t4, boot_info_frame_allocator, t4i);
-        let t2 = walk_or_create(t3, boot_info_frame_allocator, t3i);
-        let t1 = walk_or_create(t2, boot_info_frame_allocator, t2i);
+        let t3 = walk_or_create(t4, frame_allocator, t4i);
+        let t2 = walk_or_create(t3, frame_allocator, t3i);
+        let t1 = walk_or_create(t2, frame_allocator, t2i);
         let entry = &mut t1[t1i];
         if entry.is_unused() {
             entry.set_addr(frame.start_address, flags);
@@ -386,36 +387,103 @@ fn walk(page_table: &mut PageTable, index: usize) -> Result<&mut PageTable, Walk
     }
 }
 
-fn walk_or_create<'a>(
+fn walk_or_create<'a, A: FrameAllocator>(
     page_table: &'a mut PageTable,
-    boot_info_frame_allocator: &mut BootInfoFrameAllocator,
+    frame_allocator: &mut A,
     index: usize,
 ) -> &'a mut PageTable {
     if page_table[index].is_unused() {
-        page_table[index].create_new_table(boot_info_frame_allocator);
+        page_table[index].create_new_table(frame_allocator)
+    } else {
+        page_table[index].as_mut()
     }
-    page_table[index].as_mut()
 }
 
-impl BootInfoFrameAllocator {
-    pub fn init(memory_map: &'static MemoryMapResponse) -> Self {
-        BootInfoFrameAllocator {
-            memory_map,
-            next: 0,
+pub trait FrameAllocator {
+    fn allocate(&mut self) -> Option<PhysFrame>;
+    fn deallocate(&mut self, frame: PhysFrame);
+}
+
+pub struct BitmapMemoryManager {
+    inner: Option<&'static mut BitSlice>,
+}
+
+lazy_static! {
+    pub static ref BITMAP_MEMORY_MANAGER: Mutex<BitmapMemoryManager> =
+        Mutex::new(BitmapMemoryManager::new());
+}
+
+impl FrameAllocator for BitmapMemoryManager {
+    fn allocate(&mut self) -> Option<PhysFrame> {
+        if let Some(ref mut inner) = self.inner {
+            if let Some(index) = inner.first_one() {
+                inner.set(index, false);
+                Some(PhysFrame::new(index as u64 * 4096))
+            } else {
+                None
+            }
+        } else {
+            None
         }
     }
 
-    fn usable_frames(&self) -> impl Iterator<Item = PhysFrame<PageSize4KB>> {
-        self.memory_map
+    fn deallocate(&mut self, frame: PhysFrame) {
+        let index = frame.start_address / 4096;
+        if let Some(ref mut inner) = self.inner {
+            inner.set(index as usize, true);
+        } else {
+            panic!("Bitmap not initialized");
+        }
+    }
+}
+
+impl BitmapMemoryManager {
+    fn new() -> BitmapMemoryManager {
+        BitmapMemoryManager { inner: None }
+    }
+    pub fn init(&mut self, memory_map: &'static MemoryMapResponse) {
+        let max_addr = memory_map
+            .entries()
+            .iter()
+            .filter(|r| r.entry_type == EntryType::USABLE)
+            .map(|r| r.base + r.length)
+            .max()
+            .unwrap_or(0);
+
+        let num_frames: usize = max_addr as usize / 4096;
+
+        let index = memory_map
+            .entries()
+            .iter()
+            .filter(|r| r.entry_type == EntryType::USABLE)
+            .find(|f| f.length as usize >= num_frames.div_ceil(8))
+            .expect("Unable To Create Bitmap");
+
+        println!(
+            "index is {} {}",
+            index.base,
+            index.base % align_of::<usize>() as u64
+        );
+        let slice = unsafe {
+            core::slice::from_raw_parts_mut(
+                (index.base + PHYS_MEM_OFFSET.get()) as *mut usize,
+                num_frames.div_ceil(64),
+            )
+        };
+
+        let bit_slice = BitSlice::<_, Lsb0>::from_slice_mut(slice);
+        bit_slice.fill(false);
+
+        memory_map
             .entries()
             .iter()
             .filter(|r| r.entry_type == memory_map::EntryType::USABLE)
             .flat_map(|r| (r.base..r.base + r.length).step_by(4096))
-            .map(PhysFrame::<PageSize4KB>::new)
-    }
-    pub fn allocate_frame(&mut self) -> Option<PhysFrame> {
-        let frame = self.usable_frames().nth(self.next);
-        self.next += 1;
-        frame
+            .for_each(|f| bit_slice.set(f as usize / 4096, true));
+
+        for i in (index.base..index.base + index.length).step_by(4096) {
+            bit_slice.set(i as usize / 4096, false);
+        }
+        self.inner = Some(bit_slice);
     }
 }

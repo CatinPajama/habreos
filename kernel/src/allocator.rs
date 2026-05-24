@@ -4,11 +4,11 @@ use core::{
 };
 
 use crate::{
-    page::{BootInfoFrameAllocator, Page, PageSize4KB, PageTableEntryFlags, VirtAddr},
+    page::{FrameAllocator, Page, PageSize4KB, PageTableEntryFlags, VirtAddr},
     println,
 };
 pub const HEAP_START: usize = 0x_4444_4444_0000;
-pub const HEAP_SIZE: usize = 50 * 4096;
+pub const HEAP_SIZE: usize = 200 * 4096;
 
 pub struct Locked<A> {
     inner: spin::Mutex<A>,
@@ -26,9 +26,9 @@ impl<A> Locked<A> {
     }
 }
 
-pub fn init_heap(frame_allocator: &mut BootInfoFrameAllocator) {
+pub fn init_heap<A: FrameAllocator>(frame_allocator: &mut A) {
     for page_start in (HEAP_START..(HEAP_START + HEAP_SIZE)).step_by(4096) {
-        let frame = frame_allocator.allocate_frame().unwrap();
+        let frame = frame_allocator.allocate().unwrap();
         let page = Page::<PageSize4KB>::new(VirtAddr(page_start as u64));
         page.map_page(
             frame,

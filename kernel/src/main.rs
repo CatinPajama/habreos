@@ -5,10 +5,10 @@
 #![reexport_test_harness_main = "test_main"]
 
 extern crate alloc;
+use core::ops::DerefMut;
 use core::panic::PanicInfo;
 use habre::allocator::{ALLOCATOR, init_heap};
-use habre::page::BootInfoFrameAllocator;
-use habre::page::PHYS_MEM_OFFSET;
+use habre::page::{BITMAP_MEMORY_MANAGER, PHYS_MEM_OFFSET};
 use habre::println;
 use habre::userspace::{exec_fn_in_userspace, init_syscalls, userspace_prog_2};
 use habre::{halt, init};
@@ -74,15 +74,11 @@ unsafe extern "C" fn kmain() -> ! {
         .set(hhdm.offset())
         .expect("PHYS MEM OFFSET HAS ALREADY BEEN SET!");
 
-    let mut boot_info_frame_allocator = BootInfoFrameAllocator::init(memory_map);
-
-    init_heap(&mut boot_info_frame_allocator);
+    BITMAP_MEMORY_MANAGER.lock().init(memory_map);
+    init_heap(BITMAP_MEMORY_MANAGER.lock().deref_mut());
     ALLOCATOR.lock().init();
 
-    exec_fn_in_userspace(
-        userspace_prog_2 as *const () as u64,
-        &mut boot_info_frame_allocator,
-    );
-
+    exec_fn_in_userspace(userspace_prog_2 as *const () as u64);
+    println!("done");
     halt()
 }

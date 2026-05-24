@@ -1,12 +1,13 @@
-use core::arch::{asm, naked_asm};
-
-use alloc::vec::Vec;
+use core::{
+    arch::{asm, naked_asm},
+    ops::DerefMut,
+};
 
 use crate::{
     halt,
     page::{
-        BootInfoFrameAllocator, Page, PageSize4KB, PageTableEntryFlags, PhysFrame, VirtAddr,
-        translate_virt_addr_to_phys,
+        BITMAP_MEMORY_MANAGER, FrameAllocator, Page, PageSize4KB, PageTableEntryFlags, PhysFrame,
+        VirtAddr, translate_virt_addr_to_phys,
     },
     println,
 };
@@ -122,10 +123,7 @@ pub fn user_fn() {
     }
 }
 
-pub fn exec_fn_in_userspace(
-    fn_virt_addr: u64,
-    boot_info_frame_allocator: &mut BootInfoFrameAllocator,
-) {
+pub fn exec_fn_in_userspace(fn_virt_addr: u64) {
     let fn_phys_addr = translate_virt_addr_to_phys(VirtAddr(fn_virt_addr)).unwrap();
     let page_phys_start = (fn_phys_addr.0 >> 12) << 12;
     let fn_page_offset = fn_phys_addr.0 - page_phys_start;
@@ -133,24 +131,21 @@ pub fn exec_fn_in_userspace(
     let userspace_fn_virt = userspace_fn_virt_base + fn_page_offset;
 
     let page = Page::<PageSize4KB>::new(VirtAddr(userspace_fn_virt_base));
+
+    let mut guard = BITMAP_MEMORY_MANAGER.lock();
     page.map_page(
         PhysFrame::new(page_phys_start),
-        boot_info_frame_allocator,
+        guard.deref_mut(),
         PageTableEntryFlags::PRESENT
             | PageTableEntryFlags::WRITABLE
             | PageTableEntryFlags::USER_ACCESSIBLE,
     );
 
-    let mut stack_space: Vec<u8> = Vec::with_capacity(0x1000);
-    let stack_virt = stack_space.as_mut_ptr() as u64;
-    let stack_phys = translate_virt_addr_to_phys(VirtAddr(stack_virt)).unwrap();
-
-    let stack_phys_aligned = (stack_phys.0 >> 12) << 12;
-
+    let stack_space = guard.allocate().unwrap();
     let stack_page = Page::<PageSize4KB>::new(VirtAddr(0x800000));
     stack_page.map_page(
-        PhysFrame::new(stack_phys_aligned),
-        boot_info_frame_allocator,
+        stack_space,
+        guard.deref_mut(),
         PageTableEntryFlags::PRESENT
             | PageTableEntryFlags::WRITABLE
             | PageTableEntryFlags::USER_ACCESSIBLE,
