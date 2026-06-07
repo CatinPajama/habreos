@@ -1,7 +1,8 @@
 use crate::keyboard::KEYBOARD;
 use crate::pic::PIC;
 use crate::registers::{cr2, rflag};
-use core::arch::asm;
+use crate::userspace::{Context, TASK_QUEUE};
+use core::arch::{asm, naked_asm};
 
 use crate::{halt, println};
 use lazy_static::lazy_static;
@@ -134,10 +135,33 @@ extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
     println!("Breakpoint \n{:#?}", stack_frame);
 }
 
-extern "x86-interrupt" fn timer_handler(_stack_frame: InterruptStackFrame) {
-    // print!(".");
-    PIC.lock().pic_send_eoi(0x20);
+#[unsafe(naked)]
+fn timer_handler() {
+    naked_asm!(
+        "push r15; push r14; push r13; push r12; push r11; push r10; push r9;\
+         push r8; push rdi; push rsi; push rdx; push rcx; push rbx; push rax; push rbp;\
+         mov rdi, rsp;\
+         call {};\
+         mov rsp ,rax;\
+         pop rbp; pop rax; pop rbx; pop rcx; pop rdx; pop rsi; pop rdi; pop r8; pop r9;\
+         pop r10; pop r11; pop r12; pop r13; pop r14; pop r15; iretq",
+         sym switch_task
+    );
 }
+
+
+#[unsafe(no_mangle)]
+extern "C" fn switch_task(rsp: u64) -> u64 {
+
+        let ctx : *const Context = rsp as *const Context;    
+        TASK_QUEUE.save_context(unsafe {&*ctx});
+        PIC.lock().pic_send_eoi(0x20);
+        let rsp = TASK_QUEUE.run_next(unsafe { &*ctx }).unwrap_or(rsp);
+        // println!("switching task {rsp}");
+        rsp
+
+}
+
 
 extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStackFrame) {
     KEYBOARD.lock().write();

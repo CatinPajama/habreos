@@ -79,7 +79,7 @@ pub fn init() {
     GDT.init();
     IDT.init();
     PIC.lock().init(0x20, 0x28);
-    interrupt::enable();
+    // interrupt::enable();
 }
 
 pub fn halt() -> ! {

@@ -1,13 +1,15 @@
 use core::{
-    arch::{asm, naked_asm},
-    ops::DerefMut,
+    arch::{asm, naked_asm}, ops::DerefMut
 };
 
+use alloc::{collections::vec_deque::VecDeque};
+use spin::Mutex;
+
 use crate::{
-    halt,
+    interrupt,
     page::{
-        BITMAP_MEMORY_MANAGER, FrameAllocator, Page, PageSize4KB, PageTableEntryFlags, PhysFrame,
-        VirtAddr, translate_virt_addr_to_phys,
+        BITMAP_MEMORY_MANAGER, FrameAllocator, Page, PageSize4KB,  PageTableEntryFlags,
+        PhysFrame, VirtAddr, translate_virt_addr_to_phys,
     },
     println,
 };
@@ -82,19 +84,19 @@ extern "C" fn syscall_inner(
     _arg6: u64,
     syscall: u64,
 ) {
-    // Print the values AND our dummy accumulator so the compiler doesn't optimize it away
-    println!("{:x} {arg1} {arg2} {arg3}", syscall);
+    println!("{:x} {arg1} {arg2} {arg3} interrupt:{}", syscall, interrupt::are_interrupts_enabled());
 }
 
 pub fn jmp_to_usermode(code: u64, stack_end: u64) {
     const USER_CS: u64 = 0x33;
     const USER_SS: u64 = 0x2B;
-
+    println!("CODE IS {}", code);
+    println!("interrupt is {}", interrupt::are_interrupts_enabled());
     unsafe {
         core::arch::asm!(
             "push {ss}",
             "push {rsp}",
-            "pushfq",
+            "push 0x200",
             "push {cs}",
             "push {rip}",
             "iretq",
@@ -106,22 +108,6 @@ pub fn jmp_to_usermode(code: u64, stack_end: u64) {
     }
 }
 
-pub fn user_fn() {
-    unsafe {
-        asm!(
-            "\
-        3:
-        mov rax, 0xCA11
-        mov rdi, 10
-        mov rsi, 20
-        mov rdx, 30
-        mov r10, 40
-        syscall
-        jmp 3b 
-    "
-        );
-    }
-}
 
 pub fn exec_fn_in_userspace(fn_virt_addr: u64) {
     let fn_phys_addr = translate_virt_addr_to_phys(VirtAddr(fn_virt_addr)).unwrap();
@@ -151,80 +137,127 @@ pub fn exec_fn_in_userspace(fn_virt_addr: u64) {
             | PageTableEntryFlags::USER_ACCESSIBLE,
     );
 
+    TASK_QUEUE.add_task(Task::new(
+        VirtAddr(userspace_fn_virt),
+        VirtAddr(0x800000 + 0x1000),
+    ));
+    drop(guard);
     jmp_to_usermode(userspace_fn_virt, 0x800000 + 0x1000);
 }
 
-pub fn userspace_prog_1() {
+pub fn userspace_prog_1() -> ! {
     unsafe {
         asm!(
-            "mov rbx, 0xf0000000",
-            "2:",
-            "push 0x595ca11a ",
-            "mov rbp, 0x0 ",
-            "mov rax, 0x1",
-            "mov rcx, 0x3",
-            "mov rdx, 0x4",
-            "mov rdi, 0x6",
-            "mov r8, 0x7",
-            "mov r9, 0x8",
-            "mov r10, 0x9",
-            "mov r11, 0x10",
-            "mov r12, 0x11",
-            "mov r13, 0x12",
-            "mov r14, 0x13",
-            "mov r15, 0x14",
-            "xor rax, rax",
-            "3:",
-            "inc rax",
-            "cmp rax, 0x4000000",
-            "jnz 3b ",
-            "pop rax ",
-            "inc rbx ",
-            "mov rdi, rsp ",
-            "mov rsi, rbx ",
-            "syscall ",
-            "jmp 2b ",
-        );
-    }
-}
+            "
+            xor rax, rax
 
-pub fn userspace_prog_2() {
-    unsafe {
-        asm!(
-            "\
-        mov rbx, 0
         2:
-        push 0x595ca11b 
-        mov rbp, 0x100 
-        mov rax, 0x101
-        mov rcx, 0x103
-        mov rdx, 0x104
-        mov rdi, 0x106
-        mov r8, 0x107
-        mov r9, 0x108
-        mov r10, 0x109
-        mov r11, 0x110
-        mov r12, 0x111
-        mov r13, 0x112
-        mov r14, 0x113
-        mov r15, 0x114
-        xor rax, rax
-        3:
-        inc rax
-        cmp rax, 0x4000000
-        jnz 3b 
-        inc rbx 
-        mov rdi, rsp 
-        mov rsi, rbx 
-        syscall 
-        jmp 2b 
-    "
+            inc rax
+            syscall
+            jmp 2b
+            ",
+            options(noreturn)
         );
     }
-    halt();
 }
 
-#[derive(Debug, Clone)]
+pub fn userspace_prog_2() -> ! {
+    unsafe {
+        asm!(
+            "
+            mov rax, 1000000
+
+        2:
+            dec rax
+            syscall
+            jmp 2b
+            ",
+            options(noreturn)
+        );
+    }
+}
+
+
+pub struct Task {
+    pub state: TaskState,
+    pub rsp: u64,
+}
+
+pub struct Scheduler {
+    queue : Mutex<VecDeque<Task>>,
+    curr : Mutex<Option<usize>>,
+}
+pub static TASK_QUEUE: Scheduler = Scheduler::new();
+
+impl Task {
+    pub fn new(rip: VirtAddr, stack_end: VirtAddr) -> Task {
+        Task {
+            state: TaskState::Pending {
+                rip: rip.0,
+                rsp: stack_end.0,
+            },
+            rsp: 0,
+        }
+    }
+}
+
+impl Scheduler {
+    pub const fn new() -> Scheduler {
+        Scheduler {
+            queue: Mutex::new(VecDeque::new()),
+            curr: Mutex::new(None),
+        }
+    }
+    pub fn add_task(&self, task: Task) {
+        self.queue.lock().push_back(task);
+    }
+    pub fn save_context(&self, ctx: &Context) {
+        if let Some(curr) = *self.curr.lock() {
+            self.queue.lock()[curr].rsp = ctx as *const Context as u64;
+            self.queue.lock()[curr].state = TaskState::Running(ctx.clone());
+        }
+    }
+
+    pub fn run_next(&self, ctx : &Context) -> Option<u64>{
+        let mut guard = self.queue.lock();
+        let len = guard.len();
+        if len > 0 {
+            let curr = self.curr.lock().clone();
+            if let TaskState::Pending { rip, rsp } = guard[0].state && curr.is_none() {
+                *self.curr.lock() = Some(0);
+                drop(guard);
+                jmp_to_usermode(rip, rsp);
+                unreachable!();
+            }
+            let task_state = {
+                let curr = curr.unwrap_or(0);
+                guard[curr].rsp = ctx as *const Context as u64;
+                guard[curr].state = TaskState::Running(ctx.clone());
+                let next = (curr + 1) % guard.len();
+                *self.curr.lock() = Some(next);
+                &mut guard[next]
+            };
+            match task_state.state {
+                TaskState::Pending { rip, rsp } => {
+                    drop(guard);
+                    jmp_to_usermode(rip, rsp);
+                    unreachable!();
+                }
+                TaskState::Running(ref c) => {
+                    return Some(c as *const Context as u64);
+                }
+            }
+        }
+        None
+    }
+}
+
+pub enum TaskState {
+    Running(Context),
+    Pending { rip: u64, rsp: u64 },
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct Context {
     pub rbp: u64,
     pub rax: u64,
@@ -246,4 +279,49 @@ pub struct Context {
     pub rflags: u64,
     pub rsp: u64,
     pub ss: u64,
+}
+
+
+pub fn spawn_userspace_task(
+    fn_virt_addr: u64,
+    code_virt_base: u64,
+    stack_virt_base: u64,
+) {
+    let fn_phys_addr = translate_virt_addr_to_phys(VirtAddr(fn_virt_addr)).unwrap();
+    let page_phys_start = (fn_phys_addr.0 >> 12) << 12;
+    let fn_page_offset = fn_phys_addr.0 - page_phys_start;
+    let userspace_fn_virt = code_virt_base + fn_page_offset;
+
+    let page = Page::<PageSize4KB>::new(VirtAddr(code_virt_base));
+
+    let mut guard = BITMAP_MEMORY_MANAGER.lock();
+    page.map_page(
+        PhysFrame::new(page_phys_start),
+        guard.deref_mut(),
+        PageTableEntryFlags::PRESENT
+            | PageTableEntryFlags::WRITABLE
+            | PageTableEntryFlags::USER_ACCESSIBLE,
+    );
+
+    let stack_space = guard.allocate().unwrap();
+    let stack_page = Page::<PageSize4KB>::new(VirtAddr(stack_virt_base));
+    stack_page.map_page(
+        stack_space,
+        guard.deref_mut(),
+        PageTableEntryFlags::PRESENT
+            | PageTableEntryFlags::WRITABLE
+            | PageTableEntryFlags::USER_ACCESSIBLE,
+    );
+
+    drop(guard);
+
+    let stack_top = stack_virt_base + 0x1000;
+
+    TASK_QUEUE.add_task(Task::new(VirtAddr(userspace_fn_virt), VirtAddr(stack_top)));
+
+}
+
+pub fn start_userspace() {
+    spawn_userspace_task(userspace_prog_1 as *const () as u64, 0x400000, 0x800000);
+    spawn_userspace_task(userspace_prog_2 as *const () as u64, 0x401000, 0x801000);
 }
