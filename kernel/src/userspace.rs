@@ -1,15 +1,16 @@
 use core::{
-    arch::{asm, naked_asm}, ops::DerefMut
+    arch::{asm, naked_asm},
+    ops::DerefMut,
 };
 
-use alloc::{collections::vec_deque::VecDeque};
+use alloc::collections::vec_deque::VecDeque;
 use spin::Mutex;
 
 use crate::{
     interrupt,
     page::{
-        BITMAP_MEMORY_MANAGER, FrameAllocator, Page, PageSize4KB,  PageTableEntryFlags,
-        PhysFrame, VirtAddr, translate_virt_addr_to_phys,
+        BITMAP_MEMORY_MANAGER, FrameAllocator, Page, PageSize4KB, PageTableEntryFlags, PhysFrame,
+        VirtAddr, translate_virt_addr_to_phys,
     },
     println,
 };
@@ -51,20 +52,30 @@ unsafe fn handle_syscall() {
         "push r11",
         "push rbp",
         "push rbx",
+        "push rdi",
+        "push rsi",
+        "push rdx",
+        "push r8",
+        "push r9",
+        "push r10",
         "push r12",
         "push r13",
         "push r14",
         "push r15",
-
         "mov rcx, r10",
         "push rax",
         "call {}",
         "pop rax",
-
         "pop r15",
         "pop r14",
         "pop r13",
         "pop r12",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rdx",
+        "pop rsi",
+        "pop rdi",
         "pop rbx",
         "pop rbp",
         "pop r11",
@@ -84,7 +95,11 @@ extern "C" fn syscall_inner(
     _arg6: u64,
     syscall: u64,
 ) {
-    println!("{:x} {arg1} {arg2} {arg3} interrupt:{}", syscall, interrupt::are_interrupts_enabled());
+    println!(
+        "{:x} {arg1} {arg2} {arg3} interrupt:{}",
+        syscall,
+        interrupt::are_interrupts_enabled()
+    );
 }
 
 pub fn jmp_to_usermode(code: u64, stack_end: u64) {
@@ -107,7 +122,6 @@ pub fn jmp_to_usermode(code: u64, stack_end: u64) {
         );
     }
 }
-
 
 pub fn exec_fn_in_userspace(fn_virt_addr: u64) {
     let fn_phys_addr = translate_virt_addr_to_phys(VirtAddr(fn_virt_addr)).unwrap();
@@ -218,12 +232,14 @@ impl Scheduler {
         }
     }
 
-    pub fn run_next(&self, ctx : &Context) -> Option<u64>{
+    pub fn run_next(&self, ctx: &Context) -> Option<u64> {
         let mut guard = self.queue.lock();
         let len = guard.len();
         if len > 0 {
             let curr = self.curr.lock().clone();
-            if let TaskState::Pending { rip, rsp } = guard[0].state && curr.is_none() {
+            if let TaskState::Pending { rip, rsp } = guard[0].state
+                && curr.is_none()
+            {
                 *self.curr.lock() = Some(0);
                 drop(guard);
                 jmp_to_usermode(rip, rsp);
@@ -281,12 +297,7 @@ pub struct Context {
     pub ss: u64,
 }
 
-
-pub fn spawn_userspace_task(
-    fn_virt_addr: u64,
-    code_virt_base: u64,
-    stack_virt_base: u64,
-) {
+pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_base: u64) {
     let fn_phys_addr = translate_virt_addr_to_phys(VirtAddr(fn_virt_addr)).unwrap();
     let page_phys_start = (fn_phys_addr.0 >> 12) << 12;
     let fn_page_offset = fn_phys_addr.0 - page_phys_start;
@@ -318,7 +329,6 @@ pub fn spawn_userspace_task(
     let stack_top = stack_virt_base + 0x1000;
 
     TASK_QUEUE.add_task(Task::new(VirtAddr(userspace_fn_virt), VirtAddr(stack_top)));
-
 }
 
 pub fn start_userspace() {
