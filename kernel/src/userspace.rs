@@ -163,12 +163,22 @@ pub fn userspace_prog_1() -> ! {
     unsafe {
         asm!(
             "
-            xor rax, rax
+            2:
+                xor rbx, rbx
+                mov rsi, 1
 
-        2:
-            inc rax
-            syscall
-            jmp 2b
+            3:
+                mov rax, rbx
+                
+                syscall
+
+                mov rdx, rbx
+                add rdx, rsi
+                jc 2b
+
+                mov rbx, rsi
+                mov rsi, rdx
+                jmp 3b
             ",
             options(noreturn)
         );
@@ -179,18 +189,38 @@ pub fn userspace_prog_2() -> ! {
     unsafe {
         asm!(
             "
-            mov rax, 1000000
+            mov rbx, 2
 
-        2:
-            dec rax
-            syscall
-            jmp 2b
+            2:
+                mov rcx, 2
+
+            3:
+                mov rax, rcx
+                imul rax, rcx
+                cmp rax, rbx
+                ja 4f
+
+                mov rax, rbx
+                xor rdx, rdx
+                div rcx
+                test rdx, rdx
+                jz 5f
+
+                inc rcx
+                jmp 3b
+
+            4:
+                mov rax, rbx
+                syscall
+
+            5:
+                inc rbx
+                jmp 2b
             ",
             options(noreturn)
         );
     }
 }
-
 
 pub struct Task {
     pub state: TaskState,
@@ -198,8 +228,8 @@ pub struct Task {
 }
 
 pub struct Scheduler {
-    queue : Mutex<VecDeque<Task>>,
-    curr : Mutex<Option<usize>>,
+    queue: Mutex<VecDeque<Task>>,
+    curr: Mutex<Option<usize>>,
 }
 pub static TASK_QUEUE: Scheduler = Scheduler::new();
 
