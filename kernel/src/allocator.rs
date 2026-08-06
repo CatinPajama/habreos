@@ -95,12 +95,6 @@ impl Cursor {
         let payload_start = start_addr;
         let aligned_payload_start = payload_start.next_multiple_of(align);
 
-        println!(
-            "alignment : {:x} {} {}",
-            payload_start,
-            size_of::<LinkNode>(),
-            align
-        );
         let payload_end = aligned_payload_start + size;
 
         if self.current().end() < payload_end {

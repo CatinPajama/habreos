@@ -1,139 +1,143 @@
-use crate::interrupt::without_interrupts;
-use core::{fmt, ptr};
-use font_constants::BACKUP_CHAR;
+use crate::print;
+use crate::{interrupt::without_interrupts, serial_println};
+use alloc::slice;
+use core::{
+    fmt,
+    ptr::{self, slice_from_raw_parts_mut},
+};
 use lazy_static::lazy_static;
+use limine::{framebuffer::Framebuffer, request::FramebufferRequest};
 use noto_sans_mono_bitmap::{
     FontWeight, RasterHeight, RasterizedChar, get_raster, get_raster_width,
 };
 use spin::Mutex;
 
-const LINE_SPACING: usize = 2;
-const LETTER_SPACING: usize = 0;
-const BORDER_PADDING: usize = 1;
+const SCROLL_DELAY: i32 = 100000;
 
-mod font_constants {
-    use super::*;
-
-    pub const CHAR_RASTER_HEIGHT: RasterHeight = RasterHeight::Size16;
-    pub const CHAR_RASTER_WIDTH: usize = get_raster_width(FontWeight::Regular, CHAR_RASTER_HEIGHT);
-    pub const BACKUP_CHAR: char = '�';
-    pub const FONT_WEIGHT: FontWeight = FontWeight::Regular;
-}
-
-fn get_char_raster(c: char) -> RasterizedChar {
-    fn get(c: char) -> Option<RasterizedChar> {
-        get_raster(
-            c,
-            font_constants::FONT_WEIGHT,
-            font_constants::CHAR_RASTER_HEIGHT,
-        )
-    }
-    get(c).unwrap_or_else(|| get(BACKUP_CHAR).expect("Should get raster of backup char."))
-}
-
-// ── Extracted framebuffer metadata ──────────────────────────────────────────
-// Limine's Framebuffer is not Send/Sync and tied to the response lifetime,
-// so we snapshot everything we need into plain integers at init time.
-
-struct FbInfo {
-    addr: *mut u8,
+struct FrameBufferWriter {
     width: usize,
     height: usize,
-    pitch: usize, // bytes per row (replaces stride * bpp)
-    bytes_per_pixel: usize,
-    // Limine gives us explicit RGB bit positions — no need for a PixelFormat enum.
-    red_shift: u8,
-    green_shift: u8,
-    blue_shift: u8,
-}
-
-// SAFETY: we only ever access this through the Mutex-guarded FrameBufferWriter.
-unsafe impl Send for FbInfo {}
-unsafe impl Sync for FbInfo {}
-
-// ── Writer ───────────────────────────────────────────────────────────────────
-
-pub struct FrameBufferWriter {
-    fb: FbInfo,
-    x_pos: usize,
-    y_pos: usize,
+    addr: *mut u8,
+    font_weight: FontWeight,
+    raster_height: RasterHeight,
+    ypos: usize,
+    xpos: usize,
+    pixel_width: usize,
+    pitch: usize,
+    red_mask_size: u8,
+    red_mask_shift: u8,
+    green_mask_size: u8,
+    green_mask_shift: u8,
+    blue_mask_size: u8,
+    blue_mask_shift: u8,
 }
 
 impl FrameBufferWriter {
-    fn new(fb: FbInfo) -> Self {
-        let mut w = Self {
-            fb,
-            x_pos: 0,
-            y_pos: 0,
+    fn putpixel(&mut self, x: usize, y: usize, color: usize, intensity: u8) {
+        let loc = x * self.pixel_width + y * self.pitch;
+        let r = {
+            let r = (color >> self.red_mask_shift) & ((1 << self.red_mask_size) - 1);
+            (r * intensity as usize) / 255
         };
-        w.clear();
-        w
+        let g = {
+            let g = (color >> self.green_mask_shift) & ((1 << self.green_mask_size) - 1);
+            (g * intensity as usize) / 255
+        };
+        let b = {
+            let b = (color >> self.blue_mask_shift) & ((1 << self.blue_mask_size) - 1);
+            (b * intensity as usize) / 255
+        };
+
+        unsafe {
+            self.addr.add(loc).write_volatile(b as u8);
+            self.addr.add(loc + 1).write_volatile(g as u8);
+            self.addr.add(loc + 2).write_volatile(r as u8);
+        }
+    }
+
+    fn scroll(&mut self) {
+        let line_height = RasterHeight::Size16 as usize;
+        let rows_to_scroll_bytes = line_height * self.pitch;
+
+        let total_bytes = self.width * self.height * self.pixel_width;
+
+        if total_bytes <= rows_to_scroll_bytes {
+            return;
+        }
+
+        let elements_to_move = total_bytes - rows_to_scroll_bytes;
+
+        unsafe {
+            let base_ptr = self.addr;
+
+            let src = base_ptr.add(rows_to_scroll_bytes);
+            let dst = base_ptr;
+
+            ptr::copy(src, dst, elements_to_move);
+
+            let tail_ptr = base_ptr.add(elements_to_move);
+            ptr::write_bytes(tail_ptr, 0, rows_to_scroll_bytes);
+        }
+        for _ in 0..SCROLL_DELAY {
+            core::hint::spin_loop();
+        }
+        self.ypos = self.ypos.saturating_sub(line_height);
+        self.xpos = 0;
+    }
+    fn clear(&mut self) {
+        self.xpos = 0;
+        self.ypos = 0;
+        unsafe {
+            self.addr.write_bytes(0, self.width * self.height);
+        }
     }
 
     fn newline(&mut self) {
-        self.y_pos += font_constants::CHAR_RASTER_HEIGHT.val() + LINE_SPACING;
-        self.carriage_return();
-    }
+        let line_height = RasterHeight::Size16 as usize;
+        self.xpos = 0;
 
-    fn carriage_return(&mut self) {
-        self.x_pos = BORDER_PADDING;
-    }
-
-    pub fn clear(&mut self) {
-        self.x_pos = BORDER_PADDING;
-        self.y_pos = BORDER_PADDING;
-        // Zero every byte in the framebuffer
-        let len = self.fb.pitch * self.fb.height;
-        unsafe {
-            ptr::write_bytes(self.fb.addr, 0, len);
+        if self.ypos + line_height * 2 > self.height {
+            self.scroll();
+        } else {
+            self.ypos += line_height;
         }
+    }
+
+    pub fn cr(&mut self) {
+        self.xpos = 0;
     }
 
     fn write_char(&mut self, c: char) {
         match c {
             '\n' => self.newline(),
-            '\r' => self.carriage_return(),
+            '\r' => self.cr(),
             c => {
-                if self.x_pos + font_constants::CHAR_RASTER_WIDTH >= self.fb.width {
+                let raster = get_raster(c, self.font_weight, self.raster_height)
+                    .expect("Unable to get raster for the character");
+
+                if self.xpos + raster.width() >= self.width {
                     self.newline();
                 }
-                if self.y_pos + font_constants::CHAR_RASTER_HEIGHT.val() + BORDER_PADDING
-                    >= self.fb.height
-                {
-                    self.clear();
+
+                if self.ypos + raster.height() >= self.height {
+                    self.scroll();
                 }
-                self.write_rendered_char(get_char_raster(c));
+
+                let font_arr = raster.raster();
+
+                for (y, row) in font_arr.iter().enumerate() {
+                    for (x, &intensity) in row.iter().enumerate() {
+                        self.putpixel(self.xpos + x, self.ypos + y, 0xffffff, intensity);
+                    }
+                }
+                self.xpos += raster.width() + 2;
+                if self.xpos >= self.width {
+                    self.newline();
+                }
             }
-        }
-    }
-
-    fn write_rendered_char(&mut self, rendered_char: RasterizedChar) {
-        for (y, row) in rendered_char.raster().iter().enumerate() {
-            for (x, &intensity) in row.iter().enumerate() {
-                self.write_pixel(self.x_pos + x, self.y_pos + y, intensity);
-            }
-        }
-        self.x_pos += rendered_char.width() + LETTER_SPACING;
-    }
-
-    fn write_pixel(&mut self, x: usize, y: usize, intensity: u8) {
-        // Build a 32-bit colour from the per-channel bit positions Limine reports.
-        // We use the intensity value for all three channels → white-on-black text.
-        let i = intensity as u32;
-        let color: u32 =
-            (i << self.fb.red_shift) | (i << self.fb.green_shift) | (i << self.fb.blue_shift);
-
-        let byte_offset = y * self.fb.pitch + x * self.fb.bytes_per_pixel;
-
-        unsafe {
-            let pixel = self.fb.addr.add(byte_offset) as *mut u32;
-            ptr::write_volatile(pixel, color);
         }
     }
 }
-
-unsafe impl Send for FrameBufferWriter {}
-unsafe impl Sync for FrameBufferWriter {}
 
 impl fmt::Write for FrameBufferWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
@@ -144,44 +148,48 @@ impl fmt::Write for FrameBufferWriter {
     }
 }
 
-// ── Global writer + Limine request ───────────────────────────────────────────
+#[used]
+#[unsafe(link_section = ".requests")]
+static FRAMEBUFFER_REQUEST: FramebufferRequest = FramebufferRequest::new();
+
+unsafe impl Send for FrameBufferWriter {}
+unsafe impl Sync for FrameBufferWriter {}
 
 lazy_static! {
-    pub static ref WRITER: Mutex<Option<FrameBufferWriter>> = Mutex::new(None);
-}
+    static ref WRITER: Mutex<FrameBufferWriter> = {
+        let fb_response = FRAMEBUFFER_REQUEST
+            .get_response()
+            .expect("no framebuffer from limine");
 
-/// Call once from `kernel_main`, before any `print!`/`println!`.
-use limine::response::FramebufferResponse;
-
-pub fn init(response: &FramebufferResponse) {
-    let fb = response
-        .framebuffers()
-        .next()
-        .expect("No framebuffers found");
-
-    let info = FbInfo {
-        addr: fb.addr(),
-        width: fb.width() as usize,
-        height: fb.height() as usize,
-        pitch: fb.pitch() as usize,
-        bytes_per_pixel: (fb.bpp() / 8) as usize,
-        red_shift: fb.red_mask_shift(),
-        green_shift: fb.green_mask_shift(),
-        blue_shift: fb.blue_mask_shift(),
+        let fb = fb_response.framebuffers().next().unwrap();
+        let width = fb.width() as usize;
+        let height = fb.height() as usize;
+        Mutex::new(FrameBufferWriter {
+            width,
+            height,
+            addr: fb.addr(),
+            red_mask_size: fb.red_mask_size(),
+            red_mask_shift: fb.red_mask_shift(),
+            green_mask_size: fb.green_mask_size(),
+            green_mask_shift: fb.green_mask_shift(),
+            blue_mask_size: fb.blue_mask_size(),
+            blue_mask_shift: fb.blue_mask_shift(),
+            font_weight: FontWeight::Regular,
+            raster_height: RasterHeight::Size16,
+            pitch: fb.pitch() as usize,
+            pixel_width: fb.bpp() as usize >> 3,
+            xpos: 0,
+            ypos: 0,
+        })
     };
-
-    *WRITER.lock() = Some(FrameBufferWriter::new(info));
 }
-
-// ── Internal print helper ─────────────────────────────────────────────────────
 
 #[doc(hidden)]
 pub fn _print(args: fmt::Arguments) {
     use fmt::Write;
     without_interrupts(|| {
-        if let Some(writer) = WRITER.lock().as_mut() {
-            writer.write_fmt(args).unwrap();
-        }
+        let mut guard = WRITER.lock();
+        guard.write_fmt(args).unwrap();
     });
 }
 

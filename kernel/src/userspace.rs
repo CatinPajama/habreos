@@ -96,7 +96,7 @@ extern "C" fn syscall_inner(
     syscall: u64,
 ) {
     println!(
-        "{:x} {arg1} {arg2} {arg3} interrupt:{}",
+        "{} {arg1} {arg2} {arg3} interrupt:{}",
         syscall,
         interrupt::are_interrupts_enabled()
     );

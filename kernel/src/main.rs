@@ -10,7 +10,9 @@ use core::panic::PanicInfo;
 use habre::allocator::{ALLOCATOR, init_heap};
 use habre::page::{BITMAP_MEMORY_MANAGER, PHYS_MEM_OFFSET};
 use habre::println;
-use habre::userspace::{Context, TASK_QUEUE, exec_fn_in_userspace, init_syscalls, start_userspace, userspace_prog_2};
+use habre::userspace::{
+    Context, TASK_QUEUE, exec_fn_in_userspace, init_syscalls, start_userspace, userspace_prog_2,
+};
 use habre::{halt, init};
 
 #[cfg(test)]
@@ -18,10 +20,6 @@ use habre::test_runner;
 
 use limine::BaseRevision;
 use limine::request::{FramebufferRequest, MemoryMapRequest};
-
-#[used]
-#[unsafe(link_section = ".requests")]
-static FRAMEBUFFER_REQUEST: FramebufferRequest = FramebufferRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests")]
@@ -56,11 +54,7 @@ fn panic(info: &PanicInfo) -> ! {
 unsafe extern "C" fn kmain() -> ! {
     init();
     init_syscalls();
-    let fb_response = FRAMEBUFFER_REQUEST
-        .get_response()
-        .expect("no framebuffer from limine");
 
-    habre::framebuffer::init(fb_response);
     let memory_map = MEMORY_MAP_REQUEST
         .get_response()
         .expect("no memory map from limine");
@@ -79,10 +73,14 @@ unsafe extern "C" fn kmain() -> ! {
     ALLOCATOR.lock().init();
 
     start_userspace();
+    println!("hi");
+    let mut a = 0;
     loop {
+        println!("{}", a);
+        a += 1;
         TASK_QUEUE.run_next(&Context::default());
     }
     // exec_fn_in_userspace(userspace_prog_2 as *const () as u64);
     // println!("done");
-    halt()
+    // halt()
 }
