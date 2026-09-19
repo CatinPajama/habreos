@@ -3,7 +3,7 @@ use core::{
     ops::DerefMut,
 };
 
-use alloc::collections::vec_deque::VecDeque;
+use alloc::{collections::vec_deque::VecDeque, string::String};
 use spin::Mutex;
 
 use crate::{
@@ -186,39 +186,12 @@ pub fn userspace_prog_1() -> ! {
 }
 
 pub fn userspace_prog_2() -> ! {
-    unsafe {
-        asm!(
-            "
-            mov rbx, 2
-
-            2:
-                mov rcx, 2
-
-            3:
-                mov rax, rcx
-                imul rax, rcx
-                cmp rax, rbx
-                ja 4f
-
-                mov rax, rbx
-                xor rdx, rdx
-                div rcx
-                test rdx, rdx
-                jz 5f
-
-                inc rcx
-                jmp 3b
-
-            4:
-                mov rax, rbx
-                syscall
-
-            5:
-                inc rbx
-                jmp 2b
-            ",
-            options(noreturn)
-        );
+    let mut i = 0;
+    loop {
+        unsafe { asm!("mov rax, {x}","syscall", x = in(reg) i) }
+        let a = String::from("gaurab");
+        // println!("{}", a);
+        i += 1;
     }
 }
 
