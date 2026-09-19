@@ -21,6 +21,7 @@ mod serial;
 pub mod userspace;
 // pub mod vga_buffer;
 pub mod framebuffer;
+pub mod pci;
 
 use crate::{gdt::GDT, interrupt::IDT, pic::PIC};
 

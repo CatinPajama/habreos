@@ -231,7 +231,7 @@ pub static PHYS_MEM_OFFSET: SafeOnceCell<u64> = SafeOnceCell::new();
 
 #[derive(Debug)]
 pub struct PhysFrame<Size: PageSize = PageSize4KB> {
-    start_address: u64,
+    pub start_address: u64,
     _size: PhantomData<Size>,
 }
 
