@@ -1,10 +1,15 @@
+use alloc::boxed::Box;
 use bitpiece::{B3, B5, B7, bitpiece};
 
 use crate::{
-    page::{BITMAP_MEMORY_MANAGER, FrameAllocator as _},
-    port, println,
+    page::{BITMAP_MEMORY_MANAGER, FrameAllocator as _, PHYS_MEM_OFFSET},
+    port, println, serial_println,
 };
 
+use crate::page::{VirtAddr, translate_virt_addr_to_phys};
+use port::PortIO;
+
+#[repr(C, align(4))]
 struct Prdt {
     // cannot cross 64KB boundary
     phy_addr: u32,
@@ -14,26 +19,82 @@ struct Prdt {
     flags: u16,
 }
 
-fn test_dma_shit(header: &PciConfigHeader) {
-    let frame = BITMAP_MEMORY_MANAGER.lock().allocate().unwrap();
+const ATA_SECCOUNT: u16 = 0x1F2;
+const ATA_LBA_LOW: u16 = 0x1F3;
+const ATA_LBA_MID: u16 = 0x1F4;
+const ATA_LBA_HIGH: u16 = 0x1F5;
+const ATA_DRIVE_HEAD: u16 = 0x1F6;
+const ATA_COMMAND: u16 = 0x1F7;
 
-    let start_addr = frame.start_address as *mut Prdt;
+pub fn ata_read_dma_ext(slave: bool, lba: u64, sector_count: u16, prdt_phys: u32) {
+    let slavebit: u8 = if slave { 1 } else { 0 };
 
     unsafe {
+        PortIO::write(ATA_DRIVE_HEAD, 0x40_u8 | (slavebit << 4));
+
+        PortIO::write(ATA_SECCOUNT, (sector_count >> 8) as u8);
+        PortIO::write(ATA_LBA_LOW, (lba >> 24) as u8);
+        PortIO::write(ATA_LBA_MID, (lba >> 32) as u8);
+        PortIO::write(ATA_LBA_HIGH, (lba >> 40) as u8);
+
+        PortIO::write(ATA_SECCOUNT, sector_count as u8);
+        PortIO::write(ATA_LBA_LOW, lba as u8);
+        PortIO::write(ATA_LBA_MID, (lba >> 8) as u8);
+        PortIO::write(ATA_LBA_HIGH, (lba >> 16) as u8);
+
+        // Command: READ DMA EXT
+        // https://wiki.osdev.org/PCI_IDE_Controller
+        PortIO::write(ATA_COMMAND, 0x25_u8);
+    }
+}
+pub fn test_dma_shit(header: &PciConfigHeader, bus: u8, slot: u8, f: u8) {
+    let cmd = pci_config_read_word(bus, slot, f, 0x04);
+    pci_config_write_word(bus, slot, f, 0x04, (cmd & 0xFFFF) | 0x4);
+
+    let frame = BITMAP_MEMORY_MANAGER.lock().allocate().unwrap();
+    let frame2 = BITMAP_MEMORY_MANAGER.lock().allocate().unwrap();
+
+    let start_addr = (frame.start_address + PHYS_MEM_OFFSET.get()) as *mut Prdt;
+
+    serial_println!("frame to be stored is {:x}", frame2.start_address);
+    serial_println!(
+        "virtual address of frame to be stored is {:x}",
+        frame2.start_address + PHYS_MEM_OFFSET.get()
+    );
+
+    // Following osdevwiki process
+    // because i keep forgetting
+
+    // 1. Prepare a PRDT in system memory
+    unsafe {
         *start_addr = Prdt {
-            phy_addr: frame.start_address as u32,
+            phy_addr: frame2.start_address as u32,
             byte_count: 512,
             flags: 0x8000,
         }
     }
 
-    let reg = header.bar4 as u16;
+    // mask it since
+    // bar can be of two types, I/O or Memory BAR, which is recognized by
+    // last bits
+    let reg = (header.bar4 & 0xFFFC) as u16;
 
     unsafe {
+        // 2. Prepare a PRDT in system memory
         port::PortIO::write(reg + 0x4, frame.start_address as u32);
+
+        // 3. Set the direction of the data transfer by setting the Read/Write bit in the Bus Master Command Register.
         port::PortIO::write(reg, 0b1000_u8);
-        port::PortIO::write(reg + 0x2, 0_u8);
+
+        // 4. Clear the Error and Interrupt bit in the Bus Master Status Register.
+        port::PortIO::write(reg + 0x2, 6_u8);
+
+        ata_read_dma_ext(false, 0, 1, frame.start_address as u32);
+
+        port::PortIO::write(reg, 0b1001_u8);
     }
+    serial_println!("Reg: {:x} {}", header.bar4, reg);
+    serial_println!("Reg: {} {}", header.interrupt_line, reg);
 }
 
 #[repr(C)]
@@ -118,6 +179,19 @@ fn pci_config_read_word(bus: u8, slot: u8, func: u8, offset: u8) -> u32 {
     unsafe { port::PortIO::read(0xCFC) }
 }
 
+fn pci_config_write_word(bus: u8, slot: u8, func: u8, offset: u8, value: u32) {
+    let address = PciConfigAddress::from_bits(0)
+        .with_bus(bus)
+        .with_function(func.into())
+        .with_device(slot.into())
+        .with_register_offset(offset & 0xFC)
+        .with_enable_bit(true);
+    unsafe {
+        port::PortIO::write(0xCF8, address.to_bits());
+        port::PortIO::write(0xCFC, value);
+    }
+}
+
 fn pci_check_vendor(bus: u8, slot: u8, func: u8) -> Option<u16> {
     let vendor = pci_config_read_word(bus, slot, func, 0) & 0xFFFF;
     if vendor == 0xFFFF {
@@ -154,5 +228,6 @@ fn check_function(bus: u8, device: u8, f: u8) {
 
     if header.class_code == 0x1 {
         println!("ATA device : {:?}", header);
+        test_dma_shit(&header, bus, device, f);
     }
 }

@@ -60,6 +60,7 @@ enum InterruptVectorNumber {
     Timer = 0x20,
     Keyboard = 0x21,
     PageFault = 0xE,
+    AtaDma = 0x2E,
 }
 impl Idt {
     fn new() -> Idt {
@@ -89,6 +90,11 @@ impl Idt {
         idt.add(
             InterruptVectorNumber::PageFault,
             page_fault_handler as *const () as u64,
+            0x8E00,
+        );
+        idt.add(
+            InterruptVectorNumber::AtaDma,
+            breakpoint_handler as *const () as u64,
             0x8E00,
         );
         idt
@@ -149,19 +155,15 @@ fn timer_handler() {
     );
 }
 
-
 #[unsafe(no_mangle)]
 extern "C" fn switch_task(rsp: u64) -> u64 {
-
-        let ctx : *const Context = rsp as *const Context;    
-        TASK_QUEUE.save_context(unsafe {&*ctx});
-        PIC.lock().pic_send_eoi(0x20);
-        let rsp = TASK_QUEUE.run_next(unsafe { &*ctx }).unwrap_or(rsp);
-        // println!("switching task {rsp}");
-        rsp
-
+    let ctx: *const Context = rsp as *const Context;
+    TASK_QUEUE.save_context(unsafe { &*ctx });
+    PIC.lock().pic_send_eoi(0x20);
+    let rsp = TASK_QUEUE.run_next(unsafe { &*ctx }).unwrap_or(rsp);
+    // println!("switching task {rsp}");
+    rsp
 }
-
 
 extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStackFrame) {
     KEYBOARD.lock().write();

@@ -70,8 +70,8 @@ struct Cursor {
 }
 
 impl Cursor {
-    fn is_end(&mut self) -> bool {
-        unsafe { self.curr.as_mut().next.is_none() }
+    fn is_end(&self) -> bool {
+        unsafe { self.curr.as_ref().next.is_none() }
     }
     fn next(mut self) -> Option<Cursor> {
         unsafe {
