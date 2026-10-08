@@ -95,11 +95,48 @@ extern "C" fn syscall_inner(
     _arg6: u64,
     syscall: u64,
 ) {
-    println!(
-        "{} {arg1} {arg2} {arg3} interrupt:{}",
-        syscall,
-        interrupt::are_interrupts_enabled()
-    );
+    if syscall == 1 {
+        let slice = unsafe { core::slice::from_raw_parts(arg1 as *const u8, arg2 as usize) };
+        println!("{}", unsafe { str::from_utf8_unchecked(slice) });
+    } else {
+        println!(
+            "{} {arg1} {arg2} {arg3} interrupt:{}",
+            syscall,
+            interrupt::are_interrupts_enabled()
+        );
+    }
+}
+
+#[inline(always)]
+unsafe fn syscall1(num: u64, arg1: u64, arg2: u64) {
+    unsafe {
+        asm!(
+            "syscall",
+            inout("rax") num => _,
+            in("rdi") arg1,
+            in("rsi") arg2,
+            out("rcx") _,
+            out("r11") _,
+        );
+    }
+}
+
+pub fn userspace_prog_3() -> ! {
+    unsafe {
+        asm!(
+            "
+            2:
+                mov rax, 1
+                lea rdi, [rip + 5f]
+                mov rsi, 6
+                syscall
+                jmp 2b
+            5:
+                .ascii \"gaurab\"
+            ",
+            options(noreturn)
+        );
+    }
 }
 
 pub fn jmp_to_usermode(code: u64, stack_end: u64) {
@@ -361,7 +398,131 @@ pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_b
     TASK_QUEUE.add_task(Task::new(VirtAddr(userspace_fn_virt), VirtAddr(stack_top)));
 }
 
+/// Counts down 9..0 then prints LIFTOFF!, forever.
+pub fn userspace_countdown() -> ! {
+    unsafe {
+        asm!(
+            "
+            2:
+                mov rbx, 9
+            3:
+                sub rsp, 16
+                mov rax, 0x2073756e696d2d54      # 'T-minus '
+                mov [rsp], rax
+                lea rdx, [rbx + 48]              # digit -> ASCII
+                mov [rsp + 8], dl
+                mov rax, 1
+                mov rdi, rsp
+                mov rsi, 9
+                syscall
+                add rsp, 16
+
+                mov rcx, 30000000
+            4:  dec rcx
+                jnz 4b
+
+                dec rbx
+                jns 3b
+
+                mov rax, 1
+                lea rdi, [rip + 5f]
+                mov rsi, 8
+                syscall
+
+                mov rcx, 90000000
+            6:  dec rcx
+                jnz 6b
+                jmp 2b
+            5:  .ascii \"LIFTOFF!\"
+            ",
+            options(noreturn)
+        );
+    }
+}
+
+/// Fibonacci numbers printed in real decimal (restarts on u64 overflow).
+pub fn userspace_fib() -> ! {
+    unsafe {
+        asm!(
+            "
+            2:
+                xor rbx, rbx            # a = 0
+                mov r12, 1              # b = 1
+            3:
+                sub rsp, 64
+                lea rdi, [rsp + 64]     # write digits backwards from the end
+                mov rax, rbx
+                mov rcx, 10
+            4:  xor rdx, rdx
+                div rcx
+                add dl, 48
+                dec rdi
+                mov [rdi], dl
+                test rax, rax
+                jnz 4b
+
+                lea rsi, [rsp + 64]
+                sub rsi, rdi            # len = end - start
+                mov rax, 1
+                syscall
+                add rsp, 64
+
+                mov rcx, 20000000
+            5:  dec rcx
+                jnz 5b
+
+                mov rax, rbx
+                add rax, r12
+                jc 2b                   # overflow -> start over
+                mov rbx, r12
+                mov r12, rax
+                jmp 3b
+            ",
+            options(noreturn)
+        );
+    }
+}
+
+/// A ball bouncing back and forth, one frame per line.
+pub fn userspace_bounce() -> ! {
+    unsafe {
+        asm!(
+            "
+                xor r12, r12            # position
+                mov r13, 1              # direction
+            3:
+                sub rsp, 32
+                xor rcx, rcx
+            4:  mov byte ptr [rsp + rcx], 0x2e   # '.'
+                inc rcx
+                cmp rcx, 32
+                jl 4b
+                mov byte ptr [rsp + r12], 0x4f   # 'O'
+
+                mov rax, 1
+                mov rdi, rsp
+                mov rsi, 32
+                syscall
+                add rsp, 32
+
+                add r12, r13
+                cmp r12, 31
+                je 5f
+                test r12, r12
+                jnz 6f
+            5:  neg r13
+            6:  mov rcx, 20000000
+            7:  dec rcx
+                jnz 7b
+                jmp 3b
+            ",
+            options(noreturn)
+        );
+    }
+}
+
 pub fn start_userspace() {
-    spawn_userspace_task(userspace_prog_1 as *const () as u64, 0x400000, 0x800000);
-    spawn_userspace_task(userspace_prog_2 as *const () as u64, 0x401000, 0x801000);
+    spawn_userspace_task(userspace_bounce as *const () as u64, 0x400000, 0x800000);
+    spawn_userspace_task(userspace_countdown as *const () as u64, 0x401000, 0x801000);
+    spawn_userspace_task(userspace_fib as *const () as u64, 0x402000, 0x802000);
 }
