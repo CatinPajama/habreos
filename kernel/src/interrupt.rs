@@ -1,10 +1,14 @@
 use crate::keyboard::KEYBOARD;
+use crate::page::PHYS_MEM_OFFSET;
+use crate::pci::PRDT;
 use crate::pic::PIC;
 use crate::registers::{cr2, rflag};
 use crate::userspace::{Context, TASK_QUEUE};
 use core::arch::{asm, naked_asm};
+use core::str;
 
-use crate::{halt, println};
+use crate::{halt, print, println, serial_println};
+use alloc::string::String;
 use lazy_static::lazy_static;
 
 pub fn enable() {
@@ -94,7 +98,7 @@ impl Idt {
         );
         idt.add(
             InterruptVectorNumber::AtaDma,
-            breakpoint_handler as *const () as u64,
+            ata_handler as *const () as u64,
             0x8E00,
         );
         idt
@@ -139,6 +143,30 @@ struct InterruptStackFrame {
 
 extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
     println!("Breakpoint \n{:#?}", stack_frame);
+}
+
+extern "x86-interrupt" fn ata_handler(stack_frame: InterruptStackFrame) {
+    println!("Breakpoint \n{:#?}", stack_frame);
+    let mut addr = 0;
+    without_interrupts(|| {
+        let guard = PRDT.lock();
+        addr = guard.as_ref().expect("PRDT not initialized").prds[0].phy_addr;
+    });
+    let str = unsafe {
+        core::slice::from_raw_parts((addr as u64 + PHYS_MEM_OFFSET.get()) as *const u8, 50)
+    };
+    str.chunks(16).for_each(|c| {
+        println!(
+            "{}",
+            c.iter()
+                .map(|&b| if (0x20..0x7f).contains(&b) {
+                    b as char
+                } else {
+                    '.'
+                })
+                .collect::<String>()
+        )
+    });
 }
 
 #[unsafe(naked)]
