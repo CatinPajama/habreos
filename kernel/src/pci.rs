@@ -44,12 +44,12 @@ pub fn init_prdt() {
         .allocate()
         .expect("Unable to allocate frame for PRDT");
 
-    assert!(frame.start_address <= u32::MAX as u64);
+    assert!(frame.start_address.0 <= u32::MAX as u64);
 
-    let virt = (frame.start_address + PHYS_MEM_OFFSET.get()) as *mut Prdt;
+    let virt = (frame.start_address.0 + PHYS_MEM_OFFSET.get()) as *mut Prdt;
     unsafe {
         // placement-new onto the frame itself
-        virt.write(Prdt::new(frame.start_address as u32));
+        virt.write(Prdt::new(frame.start_address.0 as u32));
         *PRDT.lock() = Some(&mut *virt);
     }
 }
@@ -81,10 +81,10 @@ impl Prdt {
                 .allocate()
                 .expect("Unable to create frame for the Prd Setup");
 
-            assert!(frame.start_address <= u32::MAX as u64);
+            assert!(frame.start_address.0 <= u32::MAX as u64);
 
             Prd {
-                phy_addr: frame.start_address as u32,
+                phy_addr: frame.start_address.0 as u32,
                 byte_count: 4096,
                 flags: 0,
             }

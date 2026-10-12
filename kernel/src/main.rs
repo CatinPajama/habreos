@@ -11,9 +11,7 @@ use habre::allocator::{ALLOCATOR, init_heap};
 use habre::page::{BITMAP_MEMORY_MANAGER, PHYS_MEM_OFFSET};
 use habre::pci::{check_all_buses, init_prdt};
 use habre::println;
-use habre::userspace::{
-    Context, TASK_QUEUE, exec_fn_in_userspace, init_syscalls, start_userspace, userspace_prog_2,
-};
+use habre::userspace::{Context, TASK_QUEUE, init_syscalls, start_userspace, userspace_prog_2};
 use habre::{halt, init};
 
 #[cfg(test)]

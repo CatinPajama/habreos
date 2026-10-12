@@ -3,7 +3,7 @@ use core::{
     cell::UnsafeCell,
     fmt,
     marker::PhantomData,
-    ops::{Add, Index, IndexMut},
+    ops::{Add, DerefMut, Index, IndexMut},
 };
 use lazy_static::lazy_static;
 use spin::Mutex;
@@ -14,7 +14,7 @@ use limine::{
     response::MemoryMapResponse,
 };
 
-use crate::{println, registers::cr3};
+use crate::{allocator::ALLOCATOR, println, registers::cr3};
 
 #[repr(transparent)]
 #[derive(Clone, Copy)]
@@ -40,8 +40,8 @@ impl PageTableEntry {
     fn flags(&self) -> PageTableEntryFlags {
         PageTableEntryFlags::from_bits_truncate(self.0)
     }
-    fn set_addr(&mut self, addr: u64, flag: PageTableEntryFlags) {
-        self.0 = addr | flag.bits()
+    fn set_addr(&mut self, addr: &PhysAddr, flag: PageTableEntryFlags) {
+        self.0 = addr.0 | flag.bits()
     }
 
     fn addr(&self) -> PhysAddr {
@@ -63,13 +63,13 @@ impl PageTableEntry {
         assert!(self.is_unused());
         let new_frame = frame_allocator.allocate().unwrap();
         self.set_addr(
-            new_frame.start_address,
+            &new_frame.start_address,
             PageTableEntryFlags::PRESENT
                 | PageTableEntryFlags::WRITABLE
                 | PageTableEntryFlags::USER_ACCESSIBLE,
         );
 
-        let table = PageTable::from_phys_addr(PhysAddr(new_frame.start_address));
+        let table = PageTable::from_phys_addr(PhysAddr(new_frame.start_address.0));
         table.zero();
         table
     }
@@ -131,6 +131,7 @@ pub trait PageSize {
     const OFFSET_MASK: u64;
 }
 
+#[derive(Copy, Clone)]
 pub struct PageSize4KB;
 
 impl PageSize for PageSize4KB {
@@ -151,7 +152,7 @@ impl PageSize for PageSize1GB {
     const SIZE: usize = 1024 * 1024 * 1024;
     const OFFSET_MASK: u64 = 0x3FFF_FFFF;
 }
-
+#[derive(Clone, Copy, Debug)]
 pub struct Page<Size = PageSize4KB> {
     addr: VirtAddr,
     _size: PhantomData<Size>,
@@ -201,7 +202,7 @@ impl fmt::LowerHex for VirtAddr {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct PhysAddr(pub u64);
 
 impl fmt::LowerHex for PhysAddr {
@@ -229,14 +230,14 @@ pub fn get_page_table_indices(addr: VirtAddr) -> [usize; 4] {
 
 pub static PHYS_MEM_OFFSET: SafeOnceCell<u64> = SafeOnceCell::new();
 
-#[derive(Debug)]
+#[derive(Debug, Copy, Clone)]
 pub struct PhysFrame<Size: PageSize = PageSize4KB> {
-    pub start_address: u64,
+    pub start_address: PhysAddr,
     _size: PhantomData<Size>,
 }
 
 impl<T: PageSize> PhysFrame<T> {
-    pub fn new(start_address: u64) -> Self {
+    pub fn new(start_address: PhysAddr) -> Self {
         PhysFrame {
             start_address,
             _size: PhantomData,
@@ -290,7 +291,7 @@ pub fn translate_virt_addr_to_phys(virt_addr: VirtAddr) -> Option<PhysAddr> {
 }
 
 impl Page<PageSize1GB> {
-    pub fn map_page<A: FrameAllocator>(
+    fn map_page<A: FrameAllocator>(
         self,
         frame: PhysFrame<PageSize1GB>,
         frame_allocator: &mut A,
@@ -306,7 +307,7 @@ impl Page<PageSize1GB> {
         let entry = &mut t3[t3i];
 
         if entry.is_unused() {
-            entry.set_addr(frame.start_address, flags);
+            entry.set_addr(&frame.start_address, flags);
             unsafe {
                 core::arch::asm!("invlpg [{}]", in(reg) self.addr.0);
             }
@@ -318,7 +319,7 @@ impl Page<PageSize1GB> {
 }
 
 impl Page<PageSize2MB> {
-    pub fn map_page<A: FrameAllocator>(
+    fn map_page<A: FrameAllocator>(
         self,
         frame: PhysFrame<PageSize2MB>,
         frame_allocator: &mut A,
@@ -333,7 +334,7 @@ impl Page<PageSize2MB> {
         let t2 = walk_or_create(t3, frame_allocator, t3i);
         let entry = &mut t2[t2i];
         if entry.is_unused() {
-            entry.set_addr(frame.start_address, flags);
+            entry.set_addr(&frame.start_address, flags);
             unsafe {
                 core::arch::asm!("invlpg [{}]", in(reg) self.addr.0);
             }
@@ -358,7 +359,7 @@ impl Page<PageSize4KB> {
         let t1 = walk_or_create(t2, frame_allocator, t2i);
         let entry = &mut t1[t1i];
         if entry.is_unused() {
-            entry.set_addr(frame.start_address, flags);
+            entry.set_addr(&frame.start_address, flags);
             unsafe {
                 core::arch::asm!("invlpg [{}]", in(reg) self.addr.0);
             }
@@ -367,8 +368,33 @@ impl Page<PageSize4KB> {
             false
         }
     }
-}
+    pub fn unmap(&mut self) -> Option<PhysFrame<PageSize4KB>> {
+        let [t4i, t3i, t2i, t1i] = get_page_table_indices(self.addr);
+        let t4 = active_level_4_table();
 
+        let t3 = walk(t4, t4i).unwrap();
+        let t2 = walk(t3, t3i).unwrap();
+        let t1 = walk(t2, t2i).unwrap();
+
+        let entry = &mut t1[t1i];
+
+        if entry.is_unused() {
+            return None;
+        }
+
+        let frame_addr = entry.addr();
+        let frame = PhysFrame::new(frame_addr);
+
+        entry.set_unused();
+
+        unsafe {
+            core::arch::asm!("invlpg [{}]", in(reg) self.addr.0);
+        }
+
+        Some(frame)
+    }
+}
+#[derive(Debug)]
 enum WalkError {
     MappedHugePage(PhysAddr),
     PageUnmapped,
@@ -401,7 +427,7 @@ fn walk_or_create<'a, A: FrameAllocator>(
 
 pub trait FrameAllocator {
     fn allocate(&mut self) -> Option<PhysFrame>;
-    fn deallocate(&mut self, frame: PhysFrame);
+    fn deallocate(&mut self, frame: &PhysFrame);
 }
 
 pub struct BitmapMemoryManager {
@@ -418,7 +444,7 @@ impl FrameAllocator for BitmapMemoryManager {
         if let Some(ref mut inner) = self.inner {
             if let Some(index) = inner.first_one() {
                 inner.set(index, false);
-                Some(PhysFrame::new(index as u64 * 4096))
+                Some(PhysFrame::new(PhysAddr(index as u64 * 4096)))
             } else {
                 None
             }
@@ -427,13 +453,40 @@ impl FrameAllocator for BitmapMemoryManager {
         }
     }
 
-    fn deallocate(&mut self, frame: PhysFrame) {
-        let index = frame.start_address / 4096;
+    fn deallocate(&mut self, frame: &PhysFrame) {
+        let index = frame.start_address.0 / 4096;
         if let Some(ref mut inner) = self.inner {
             inner.set(index as usize, true);
         } else {
             panic!("Bitmap not initialized");
         }
+    }
+}
+
+pub struct MappedPage {
+    frame: PhysFrame,
+    page: Page,
+}
+
+impl MappedPage {
+    pub fn allocate(virt_addr: VirtAddr, flags: PageTableEntryFlags) -> Self {
+        let mut guard = BITMAP_MEMORY_MANAGER.lock();
+        let frame = guard.allocate().unwrap();
+        let page: Page<PageSize4KB> = Page::new(virt_addr);
+        page.map_page(frame, guard.deref_mut(), flags);
+
+        Self { frame, page }
+    }
+
+    pub fn leak(self) {
+        core::mem::forget(self);
+    }
+}
+
+impl Drop for MappedPage {
+    fn drop(&mut self) {
+        BITMAP_MEMORY_MANAGER.lock().deallocate(&self.frame);
+        self.page.unmap();
     }
 }
 
