@@ -9,10 +9,12 @@ use spin::Mutex;
 use crate::{
     interrupt,
     page::{
-        BITMAP_MEMORY_MANAGER, FrameAllocator, MappedPage, Page, PageSize4KB, PageTableEntryFlags,
-        PhysAddr, PhysFrame, VirtAddr, active_level_4_table, translate_virt_addr_to_phys,
+        BITMAP_MEMORY_MANAGER, FrameAllocator, MappedPage, PHYS_MEM_OFFSET, Page, PageSize4KB,
+        PageTable, PageTableEntryFlags, PhysAddr, PhysFrame, VirtAddr, active_level_4_table,
+        fresh_page_table_copy, translate_virt_addr_to_phys,
     },
     println,
+    registers::cr3,
 };
 
 const MSR_STAR: usize = 0xc0000081;
@@ -269,6 +271,7 @@ pub fn userspace_prog_2() -> ! {
 pub struct Task {
     pub state: TaskState,
     pub rsp: u64,
+    pub page_table: PhysFrame,
     _mapped_page: MappedPage,
 }
 
@@ -279,9 +282,15 @@ pub struct Scheduler {
 pub static TASK_QUEUE: Scheduler = Scheduler::new();
 
 impl Task {
-    pub fn new(rip: VirtAddr, stack_end: VirtAddr, mapped_page: MappedPage) -> Task {
+    pub fn new(
+        rip: VirtAddr,
+        stack_end: VirtAddr,
+        page_table: PhysFrame,
+        mapped_page: MappedPage,
+    ) -> Task {
         Task {
             _mapped_page: mapped_page,
+            page_table,
             state: TaskState::Pending {
                 rip: rip.0,
                 rsp: stack_end.0,
@@ -311,6 +320,7 @@ impl Scheduler {
     pub fn run_next(&self, ctx: &Context) -> Option<u64> {
         let mut guard = self.queue.lock();
         let len = guard.len();
+
         if len > 0 {
             let curr = self.curr.lock().clone();
             if let TaskState::Pending { rip, rsp } = guard[0].state
@@ -329,6 +339,11 @@ impl Scheduler {
                 *self.curr.lock() = Some(next);
                 &mut guard[next]
             };
+            cr3::write(
+                task_state.page_table.start_address.0,
+                cr3::Cr3Flags::empty(),
+            );
+
             match task_state.state {
                 TaskState::Pending { rip, rsp } => {
                     drop(guard);
@@ -374,7 +389,10 @@ pub struct Context {
 }
 
 pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_base: u64) {
-    let t4 = active_level_4_table();
+    let page_table = fresh_page_table_copy();
+    let l4_virt_addr = page_table.start_address.0 + PHYS_MEM_OFFSET.get();
+    let t4 = unsafe { &mut *(l4_virt_addr as *mut PageTable) };
+    // let t4 = active_level_4_table();
     let fn_phys_addr = translate_virt_addr_to_phys(VirtAddr(fn_virt_addr), t4).unwrap();
     let page_phys_start = (fn_phys_addr.0 >> 12) << 12;
     let fn_page_offset = fn_phys_addr.0 - page_phys_start;
@@ -417,6 +435,7 @@ pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_b
     TASK_QUEUE.add_task(Task::new(
         VirtAddr(userspace_fn_virt),
         VirtAddr(stack_top),
+        page_table,
         mapped_page,
     ));
 }

@@ -9,7 +9,7 @@ use crate::{
     },
     println,
 };
-pub const HEAP_START: usize = 0x_4444_4444_0000;
+pub const HEAP_START: usize = 0xFFFFFFFF40000000;
 pub const HEAP_SIZE: usize = 200 * 4096;
 
 pub struct Locked<A> {

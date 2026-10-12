@@ -623,7 +623,7 @@ pub fn setup_custom_page_table(memory_map: &'static MemoryMapResponse) -> PhysFr
     l4_frame
 }
 
-fn fresh_page_table_copy() -> PhysFrame {
+pub fn fresh_page_table_copy() -> PhysFrame {
     let mut allocator = BITMAP_MEMORY_MANAGER.lock();
 
     let l4_frame = allocator
