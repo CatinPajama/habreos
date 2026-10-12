@@ -9,8 +9,8 @@ use spin::Mutex;
 use crate::{
     interrupt,
     page::{
-        BITMAP_MEMORY_MANAGER, FrameAllocator, Page, PageSize4KB, PageTableEntryFlags, PhysFrame,
-        VirtAddr, translate_virt_addr_to_phys,
+        BITMAP_MEMORY_MANAGER, FrameAllocator, MappedPage, Page, PageSize4KB, PageTableEntryFlags,
+        PhysAddr, PhysFrame, VirtAddr, translate_virt_addr_to_phys,
     },
     println,
 };
@@ -160,42 +160,49 @@ pub fn jmp_to_usermode(code: u64, stack_end: u64) {
     }
 }
 
-pub fn exec_fn_in_userspace(fn_virt_addr: u64) {
-    let fn_phys_addr = translate_virt_addr_to_phys(VirtAddr(fn_virt_addr)).unwrap();
-    let page_phys_start = (fn_phys_addr.0 >> 12) << 12;
-    let fn_page_offset = fn_phys_addr.0 - page_phys_start;
-    let userspace_fn_virt_base: u64 = 0x400000;
-    let userspace_fn_virt = userspace_fn_virt_base + fn_page_offset;
-
-    let page = Page::<PageSize4KB>::new(VirtAddr(userspace_fn_virt_base));
-
-    let mut guard = BITMAP_MEMORY_MANAGER.lock();
-    page.map_page(
-        PhysFrame::new(page_phys_start),
-        guard.deref_mut(),
-        PageTableEntryFlags::PRESENT
-            | PageTableEntryFlags::WRITABLE
-            | PageTableEntryFlags::USER_ACCESSIBLE,
-    );
-
-    let stack_space = guard.allocate().unwrap();
-    let stack_page = Page::<PageSize4KB>::new(VirtAddr(0x800000));
-    stack_page.map_page(
-        stack_space,
-        guard.deref_mut(),
-        PageTableEntryFlags::PRESENT
-            | PageTableEntryFlags::WRITABLE
-            | PageTableEntryFlags::USER_ACCESSIBLE,
-    );
-
-    TASK_QUEUE.add_task(Task::new(
-        VirtAddr(userspace_fn_virt),
-        VirtAddr(0x800000 + 0x1000),
-    ));
-    drop(guard);
-    jmp_to_usermode(userspace_fn_virt, 0x800000 + 0x1000);
-}
-
+// pub fn exec_fn_in_userspace(fn_virt_addr: u64) {
+//     let fn_phys_addr = translate_virt_addr_to_phys(VirtAddr(fn_virt_addr)).unwrap();
+//     let page_phys_start = (fn_phys_addr.0 >> 12) << 12;
+//     let fn_page_offset = fn_phys_addr.0 - page_phys_start;
+//     let userspace_fn_virt_base: u64 = 0x400000;
+//     let userspace_fn_virt = userspace_fn_virt_base + fn_page_offset;
+//
+//     let page = Page::<PageSize4KB>::new(VirtAddr(userspace_fn_virt_base));
+//     {
+//         let mut guard = BITMAP_MEMORY_MANAGER.lock();
+//         page.map_page(
+//             PhysFrame::new(PhysAddr(page_phys_start)),
+//             guard.deref_mut(),
+//             PageTableEntryFlags::PRESENT
+//                 | PageTableEntryFlags::WRITABLE
+//                 | PageTableEntryFlags::USER_ACCESSIBLE,
+//         );
+//     }
+//     let mapped_page = MappedPage::allocate(
+//         VirtAddr(stack_virt_base),
+//         PageTableEntryFlags::PRESENT
+//             | PageTableEntryFlags::WRITABLE
+//             | PageTableEntryFlags::USER_ACCESSIBLE,
+//     );
+//     let stack_space = guard.allocate().unwrap();
+//     let stack_page = Page::<PageSize4KB>::new(VirtAddr(0x800000));
+//     stack_page.map_page(
+//         stack_space,
+//         guard.deref_mut(),
+//         PageTableEntryFlags::PRESENT
+//             | PageTableEntryFlags::WRITABLE
+//             | PageTableEntryFlags::USER_ACCESSIBLE,
+//     );
+//
+//     TASK_QUEUE.add_task(Task::new(
+//         VirtAddr(userspace_fn_virt),
+//         VirtAddr(0x800000 + 0x1000),
+//         mapp,
+//     ));
+//     drop(guard);
+//     jmp_to_usermode(userspace_fn_virt, 0x800000 + 0x1000);
+// }
+//
 pub fn userspace_prog_1() -> ! {
     unsafe {
         asm!(
@@ -262,6 +269,7 @@ pub fn userspace_prog_2() -> ! {
 pub struct Task {
     pub state: TaskState,
     pub rsp: u64,
+    _mapped_page: MappedPage,
 }
 
 pub struct Scheduler {
@@ -271,8 +279,9 @@ pub struct Scheduler {
 pub static TASK_QUEUE: Scheduler = Scheduler::new();
 
 impl Task {
-    pub fn new(rip: VirtAddr, stack_end: VirtAddr) -> Task {
+    pub fn new(rip: VirtAddr, stack_end: VirtAddr, mapped_page: MappedPage) -> Task {
         Task {
+            _mapped_page: mapped_page,
             state: TaskState::Pending {
                 rip: rip.0,
                 rsp: stack_end.0,
@@ -371,31 +380,42 @@ pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_b
     let userspace_fn_virt = code_virt_base + fn_page_offset;
 
     let page = Page::<PageSize4KB>::new(VirtAddr(code_virt_base));
+    {
+        let mut guard = BITMAP_MEMORY_MANAGER.lock();
+        page.map_page(
+            PhysFrame::new(PhysAddr(page_phys_start)),
+            guard.deref_mut(),
+            PageTableEntryFlags::PRESENT
+                | PageTableEntryFlags::WRITABLE
+                | PageTableEntryFlags::USER_ACCESSIBLE,
+        );
+    }
 
-    let mut guard = BITMAP_MEMORY_MANAGER.lock();
-    page.map_page(
-        PhysFrame::new(page_phys_start),
-        guard.deref_mut(),
+    let mapped_page = MappedPage::allocate(
+        VirtAddr(stack_virt_base),
         PageTableEntryFlags::PRESENT
             | PageTableEntryFlags::WRITABLE
             | PageTableEntryFlags::USER_ACCESSIBLE,
     );
 
-    let stack_space = guard.allocate().unwrap();
-    let stack_page = Page::<PageSize4KB>::new(VirtAddr(stack_virt_base));
-    stack_page.map_page(
-        stack_space,
-        guard.deref_mut(),
-        PageTableEntryFlags::PRESENT
-            | PageTableEntryFlags::WRITABLE
-            | PageTableEntryFlags::USER_ACCESSIBLE,
-    );
-
-    drop(guard);
+    // mapped_page.leak();
+    // let stack_space = guard.allocate().unwrap();
+    // let stack_page = Page::<PageSize4KB>::new(VirtAddr(stack_virt_base));
+    // stack_page.map_page(
+    //     stack_space,
+    //     guard.deref_mut(),
+    //     PageTableEntryFlags::PRESENT
+    //         | PageTableEntryFlags::WRITABLE
+    //         | PageTableEntryFlags::USER_ACCESSIBLE,
+    // );
 
     let stack_top = stack_virt_base + 0x1000;
 
-    TASK_QUEUE.add_task(Task::new(VirtAddr(userspace_fn_virt), VirtAddr(stack_top)));
+    TASK_QUEUE.add_task(Task::new(
+        VirtAddr(userspace_fn_virt),
+        VirtAddr(stack_top),
+        mapped_page,
+    ));
 }
 
 /// Counts down 9..0 then prints LIFTOFF!, forever.
