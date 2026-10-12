@@ -4,7 +4,9 @@ use core::{
 };
 
 use crate::{
-    page::{FrameAllocator, Page, PageSize4KB, PageTableEntryFlags, VirtAddr},
+    page::{
+        FrameAllocator, Page, PageSize4KB, PageTableEntryFlags, VirtAddr, active_level_4_table,
+    },
     println,
 };
 pub const HEAP_START: usize = 0x_4444_4444_0000;
@@ -27,10 +29,12 @@ impl<A> Locked<A> {
 }
 
 pub fn init_heap<A: FrameAllocator>(frame_allocator: &mut A) {
+    let t4 = active_level_4_table();
     for page_start in (HEAP_START..(HEAP_START + HEAP_SIZE)).step_by(4096) {
         let frame = frame_allocator.allocate().unwrap();
         let page = Page::<PageSize4KB>::new(VirtAddr(page_start as u64));
         page.map_page(
+            t4,
             frame,
             frame_allocator,
             PageTableEntryFlags::PRESENT

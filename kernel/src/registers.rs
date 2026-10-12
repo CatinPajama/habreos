@@ -69,6 +69,13 @@ pub mod cr3 {
 
         (phys_addr, flags)
     }
+    pub fn write(phys_addr: u64, flags: Cr3Flags) {
+        let val = (phys_addr & 0x000F_FFFF_FFFF_F000) | flags.bits();
+
+        unsafe {
+            asm!("mov cr3, {0}", in(reg) val);
+        }
+    }
     bitflags! {
         pub struct Cr3Flags : u64 {
             const WRITE_THROUGH = 1 << 3;

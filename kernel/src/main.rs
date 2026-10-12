@@ -5,12 +5,13 @@
 #![reexport_test_harness_main = "test_main"]
 
 extern crate alloc;
-use core::ops::DerefMut;
+use core::ops::{Deref, DerefMut};
 use core::panic::PanicInfo;
 use habre::allocator::{ALLOCATOR, init_heap};
-use habre::page::{BITMAP_MEMORY_MANAGER, PHYS_MEM_OFFSET};
+use habre::page::{BITMAP_MEMORY_MANAGER, PHYS_MEM_OFFSET, setup_custom_page_table};
 use habre::pci::{check_all_buses, init_prdt};
 use habre::println;
+use habre::registers::cr3;
 use habre::userspace::{Context, TASK_QUEUE, init_syscalls, start_userspace, userspace_prog_2};
 use habre::{halt, init};
 
@@ -68,10 +69,19 @@ unsafe extern "C" fn kmain() -> ! {
         .expect("PHYS MEM OFFSET HAS ALREADY BEEN SET!");
 
     BITMAP_MEMORY_MANAGER.lock().init(memory_map);
+
+    let custom_page_table_frame = setup_custom_page_table(memory_map);
+
+    {
+        cr3::write(
+            custom_page_table_frame.start_address.0,
+            cr3::Cr3Flags::empty(),
+        );
+    }
+
     init_heap(BITMAP_MEMORY_MANAGER.lock().deref_mut());
     ALLOCATOR.lock().init();
     init_prdt();
-
     check_all_buses();
     start_userspace();
     println!("hi");

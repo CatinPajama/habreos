@@ -10,7 +10,7 @@ use crate::{
     interrupt,
     page::{
         BITMAP_MEMORY_MANAGER, FrameAllocator, MappedPage, Page, PageSize4KB, PageTableEntryFlags,
-        PhysAddr, PhysFrame, VirtAddr, translate_virt_addr_to_phys,
+        PhysAddr, PhysFrame, VirtAddr, active_level_4_table, translate_virt_addr_to_phys,
     },
     println,
 };
@@ -374,7 +374,8 @@ pub struct Context {
 }
 
 pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_base: u64) {
-    let fn_phys_addr = translate_virt_addr_to_phys(VirtAddr(fn_virt_addr)).unwrap();
+    let t4 = active_level_4_table();
+    let fn_phys_addr = translate_virt_addr_to_phys(VirtAddr(fn_virt_addr), t4).unwrap();
     let page_phys_start = (fn_phys_addr.0 >> 12) << 12;
     let fn_page_offset = fn_phys_addr.0 - page_phys_start;
     let userspace_fn_virt = code_virt_base + fn_page_offset;
@@ -383,6 +384,7 @@ pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_b
     {
         let mut guard = BITMAP_MEMORY_MANAGER.lock();
         page.map_page(
+            t4,
             PhysFrame::new(PhysAddr(page_phys_start)),
             guard.deref_mut(),
             PageTableEntryFlags::PRESENT
@@ -392,6 +394,7 @@ pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_b
     }
 
     let mapped_page = MappedPage::allocate(
+        t4,
         VirtAddr(stack_virt_base),
         PageTableEntryFlags::PRESENT
             | PageTableEntryFlags::WRITABLE

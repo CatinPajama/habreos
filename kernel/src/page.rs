@@ -59,15 +59,11 @@ impl PageTableEntry {
     fn create_new_table<'a, A: FrameAllocator>(
         &mut self,
         frame_allocator: &mut A,
+        flags: PageTableEntryFlags,
     ) -> &'a mut PageTable {
         assert!(self.is_unused());
         let new_frame = frame_allocator.allocate().unwrap();
-        self.set_addr(
-            &new_frame.start_address,
-            PageTableEntryFlags::PRESENT
-                | PageTableEntryFlags::WRITABLE
-                | PageTableEntryFlags::USER_ACCESSIBLE,
-        );
+        self.set_addr(&new_frame.start_address, flags);
 
         let table = PageTable::from_phys_addr(PhysAddr(new_frame.start_address.0));
         table.zero();
@@ -87,6 +83,11 @@ pub struct PageTable {
 }
 
 impl PageTable {
+    const fn new() -> Self {
+        Self {
+            entries: [PageTableEntry(0); 512],
+        }
+    }
     pub fn from_phys_addr<'a>(addr: PhysAddr) -> &'a mut PageTable {
         let virt_addr = PHYS_MEM_OFFSET.get() + addr.0;
         unsafe { &mut *(virt_addr as *mut PageTable) as &mut PageTable }
@@ -245,16 +246,16 @@ impl<T: PageSize> PhysFrame<T> {
     }
 }
 
-fn active_level_4_table<'a>() -> &'a mut PageTable {
+pub fn active_level_4_table<'a>() -> &'a mut PageTable {
     let (mut addr, _) = cr3::read();
     addr += PHYS_MEM_OFFSET.get();
     unsafe { &mut *(addr as *mut PageTable) }
 }
 
-pub fn translate_virt_addr_to_phys(virt_addr: VirtAddr) -> Option<PhysAddr> {
+pub fn translate_virt_addr_to_phys(virt_addr: VirtAddr, t4: &mut PageTable) -> Option<PhysAddr> {
     let [t4i, t3i, t2i, t1i] = get_page_table_indices(virt_addr);
 
-    let t4 = active_level_4_table();
+    // let t4 = active_level_4_table();
     let t3 = match walk(t4, t4i) {
         Ok(t) => t,
         Err(e) => match e {
@@ -293,6 +294,7 @@ pub fn translate_virt_addr_to_phys(virt_addr: VirtAddr) -> Option<PhysAddr> {
 impl Page<PageSize1GB> {
     fn map_page<A: FrameAllocator>(
         self,
+        t4: &mut PageTable,
         frame: PhysFrame<PageSize1GB>,
         frame_allocator: &mut A,
         mut flags: PageTableEntryFlags,
@@ -301,8 +303,8 @@ impl Page<PageSize1GB> {
 
         let [t4i, t3i, _, _] = get_page_table_indices(self.addr);
 
-        let t4 = active_level_4_table();
-        let t3 = walk_or_create(t4, frame_allocator, t4i);
+        // let t4 = active_level_4_table();
+        let t3 = walk_or_create(t4, frame_allocator, t4i, flags);
 
         let entry = &mut t3[t3i];
 
@@ -321,6 +323,7 @@ impl Page<PageSize1GB> {
 impl Page<PageSize2MB> {
     fn map_page<A: FrameAllocator>(
         self,
+        t4: &mut PageTable,
         frame: PhysFrame<PageSize2MB>,
         frame_allocator: &mut A,
         mut flags: PageTableEntryFlags,
@@ -328,10 +331,10 @@ impl Page<PageSize2MB> {
         flags |= PageTableEntryFlags::HUGE_PAGE;
         let [t4i, t3i, t2i, _t1i] = get_page_table_indices(self.addr);
 
-        let t4 = active_level_4_table();
+        // let t4 = active_level_4_table();
 
-        let t3 = walk_or_create(t4, frame_allocator, t4i);
-        let t2 = walk_or_create(t3, frame_allocator, t3i);
+        let t3 = walk_or_create(t4, frame_allocator, t4i, flags);
+        let t2 = walk_or_create(t3, frame_allocator, t3i, flags);
         let entry = &mut t2[t2i];
         if entry.is_unused() {
             entry.set_addr(&frame.start_address, flags);
@@ -348,15 +351,16 @@ impl Page<PageSize2MB> {
 impl Page<PageSize4KB> {
     pub fn map_page<A: FrameAllocator>(
         self,
+        t4: &mut PageTable,
         frame: PhysFrame<PageSize4KB>,
         frame_allocator: &mut A,
         flags: PageTableEntryFlags,
     ) -> bool {
         let [t4i, t3i, t2i, t1i] = get_page_table_indices(self.addr);
-        let t4 = active_level_4_table();
-        let t3 = walk_or_create(t4, frame_allocator, t4i);
-        let t2 = walk_or_create(t3, frame_allocator, t3i);
-        let t1 = walk_or_create(t2, frame_allocator, t2i);
+        // let t4 = active_level_4_table();
+        let t3 = walk_or_create(t4, frame_allocator, t4i, flags);
+        let t2 = walk_or_create(t3, frame_allocator, t3i, flags);
+        let t1 = walk_or_create(t2, frame_allocator, t2i, flags);
         let entry = &mut t1[t1i];
         if entry.is_unused() {
             entry.set_addr(&frame.start_address, flags);
@@ -368,9 +372,9 @@ impl Page<PageSize4KB> {
             false
         }
     }
-    pub fn unmap(&mut self) -> Option<PhysFrame<PageSize4KB>> {
+    pub fn unmap(&mut self, t4: &mut PageTable) -> Option<PhysFrame<PageSize4KB>> {
         let [t4i, t3i, t2i, t1i] = get_page_table_indices(self.addr);
-        let t4 = active_level_4_table();
+        // let t4 = active_level_4_table();
 
         let t3 = walk(t4, t4i).unwrap();
         let t2 = walk(t3, t3i).unwrap();
@@ -417,9 +421,10 @@ fn walk_or_create<'a, A: FrameAllocator>(
     page_table: &'a mut PageTable,
     frame_allocator: &mut A,
     index: usize,
+    flags: PageTableEntryFlags,
 ) -> &'a mut PageTable {
     if page_table[index].is_unused() {
-        page_table[index].create_new_table(frame_allocator)
+        page_table[index].create_new_table(frame_allocator, flags)
     } else {
         page_table[index].as_mut()
     }
@@ -469,11 +474,11 @@ pub struct MappedPage {
 }
 
 impl MappedPage {
-    pub fn allocate(virt_addr: VirtAddr, flags: PageTableEntryFlags) -> Self {
+    pub fn allocate(t4: &mut PageTable, virt_addr: VirtAddr, flags: PageTableEntryFlags) -> Self {
         let mut guard = BITMAP_MEMORY_MANAGER.lock();
         let frame = guard.allocate().unwrap();
         let page: Page<PageSize4KB> = Page::new(virt_addr);
-        page.map_page(frame, guard.deref_mut(), flags);
+        page.map_page(t4, frame, guard.deref_mut(), flags);
 
         Self { frame, page }
     }
@@ -486,7 +491,7 @@ impl MappedPage {
 impl Drop for MappedPage {
     fn drop(&mut self) {
         BITMAP_MEMORY_MANAGER.lock().deallocate(&self.frame);
-        self.page.unmap();
+        self.page.unmap(active_level_4_table());
     }
 }
 
@@ -539,4 +544,104 @@ impl BitmapMemoryManager {
         }
         self.inner = Some(bit_slice);
     }
+}
+
+unsafe extern "C" {
+    static __text_start: u8;
+    static __text_end: u8;
+    static __rodata_start: u8;
+    static __rodata_end: u8;
+    static __data_start: u8;
+    static __data_end: u8;
+    static __bss_start: u8;
+    static __bss_end: u8;
+}
+
+fn addr(sym: &u8) -> u64 {
+    sym as *const u8 as u64
+}
+
+fn map_region(t4: &mut PageTable, start_addr: u64, end_addr: u64, flags: PageTableEntryFlags) {
+    let start_addr_page_aligned = start_addr & !0xFFF;
+    let end_addr_page_aligned = end_addr.next_multiple_of(4096);
+
+    for page_addr in (start_addr_page_aligned..end_addr_page_aligned).step_by(4096) {
+        let page: Page<PageSize4KB> = Page::new(VirtAddr(page_addr));
+        let frame = PhysFrame::new(PhysAddr(page_addr - PHYS_MEM_OFFSET.get()));
+        let mut guard = BITMAP_MEMORY_MANAGER.lock();
+        page.map_page(t4, frame, guard.deref_mut(), flags);
+    }
+}
+
+pub fn setup_custom_page_table(memory_map: &'static MemoryMapResponse) -> PhysFrame {
+    let l4_frame = fresh_page_table_copy();
+    let regions = unsafe {
+        [
+            (
+                addr(&__text_start),
+                addr(&__text_end),
+                PageTableEntryFlags::PRESENT,
+            ),
+            (
+                addr(&__rodata_start),
+                addr(&__rodata_end),
+                PageTableEntryFlags::PRESENT | PageTableEntryFlags::NO_EXECUTE,
+            ),
+            (
+                addr(&__data_start),
+                addr(&__data_end),
+                PageTableEntryFlags::PRESENT
+                    | PageTableEntryFlags::WRITABLE
+                    | PageTableEntryFlags::NO_EXECUTE,
+            ),
+            (
+                addr(&__bss_start),
+                addr(&__bss_end),
+                PageTableEntryFlags::PRESENT
+                    | PageTableEntryFlags::WRITABLE
+                    | PageTableEntryFlags::NO_EXECUTE,
+            ),
+        ]
+    };
+    let l4_virt_addr = l4_frame.start_address.0 + PHYS_MEM_OFFSET.get();
+
+    let l4 = unsafe { &mut *(l4_virt_addr as *mut u8 as *mut PageTable) };
+    for (start, end, flags) in regions {
+        map_region(l4, start, end, flags);
+    }
+
+    let mut max_ram_bytes: u64 = 0;
+
+    for entry in memory_map.entries() {
+        if entry.entry_type == limine::memory_map::EntryType::USABLE {
+            let entry_end = entry.base + entry.length;
+            if entry_end > max_ram_bytes {
+                max_ram_bytes = entry_end;
+            }
+        }
+    }
+    l4_frame
+}
+
+fn fresh_page_table_copy() -> PhysFrame {
+    let mut allocator = BITMAP_MEMORY_MANAGER.lock();
+
+    let l4_frame = allocator
+        .allocate()
+        .expect("cudnt get frame for the level 4 page table");
+
+    let l4_virt_addr = l4_frame.start_address.0 + PHYS_MEM_OFFSET.get();
+    let l4 = unsafe { &mut *(l4_virt_addr as *mut PageTable) };
+
+    l4.zero();
+
+    let (current_cr3_phys, _) = cr3::read();
+    let current_cr3_virt = current_cr3_phys + PHYS_MEM_OFFSET.get();
+    let current_pml4 = unsafe { &*(current_cr3_virt as *const PageTable) };
+
+    for i in 256..512 {
+        l4[i] = current_pml4[i];
+    }
+    drop(allocator);
+    l4_frame
 }

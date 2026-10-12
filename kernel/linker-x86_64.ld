@@ -23,20 +23,25 @@ SECTIONS
     . = 0xffffffff80000000;
 
     .text : {
+		__text_start = .;
         *(.text .text.*)
+		__text_end = .;
     } :text
 
     /* Move to the next memory page for .rodata */
     . = ALIGN(CONSTANT(MAXPAGESIZE));
 
     .rodata : {
+		__rodata_start = .;
         *(.rodata .rodata.*)
+		__rodata_end = .;
     } :rodata
 
     /* Move to the next memory page for .data */
     . = ALIGN(CONSTANT(MAXPAGESIZE));
 
     .data : {
+		__data_start = .;
         *(.data .data.*)
 
         /* Place the sections that contain the Limine requests as part of the .data */
@@ -44,6 +49,7 @@ SECTIONS
         KEEP(*(.requests_start_marker))
         KEEP(*(.requests))
         KEEP(*(.requests_end_marker))
+		__data_end = .;
     } :data
 
     /* NOTE: .bss needs to be the last thing mapped to :data, otherwise lots of */
@@ -51,8 +57,10 @@ SECTIONS
     /* If you need, for example, .init_array and .fini_array, those should be placed */
     /* above this. */
     .bss : {
+		__bss_start = .;
         *(.bss .bss.*)
         *(COMMON)
+		__bss_end = .;
     } :data
 
     /* Discard .note.* and .eh_frame* since they may cause issues on some hosts. */
