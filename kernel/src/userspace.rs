@@ -1,12 +1,18 @@
 use core::{
     arch::{asm, naked_asm},
     ops::DerefMut,
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
-use alloc::{collections::vec_deque::VecDeque, string::String};
+use alloc::{
+    boxed::Box,
+    collections::{btree_map::BTreeMap, vec_deque::VecDeque},
+    string::String,
+};
 use spin::Mutex;
 
 use crate::{
+    gdt::update_rsp0,
     interrupt,
     page::{
         BITMAP_MEMORY_MANAGER, FrameAllocator, MappedPage, PHYS_MEM_OFFSET, Page, PageSize4KB,
@@ -14,12 +20,15 @@ use crate::{
         fresh_page_table_copy, translate_virt_addr_to_phys,
     },
     println,
-    registers::cr3,
+    registers::cr3::{self, Cr3Flags},
 };
 
 const MSR_STAR: usize = 0xc0000081;
 const MSR_LSTAR: usize = 0xc0000082;
 const MSR_FMASK: usize = 0xc0000084;
+
+static mut SYSCALL_KSTACK_TOP: u64 = 0;
+static mut USER_RSP_TMP: u64 = 0;
 
 pub fn init_syscalls() {
     let handler_addr = handle_syscall as *const () as u64;
@@ -269,17 +278,34 @@ pub fn userspace_prog_2() -> ! {
 }
 
 pub struct Task {
+    pub pid: Pid,
     pub state: TaskState,
-    pub rsp: u64,
+    kstack: Box<[u8]>,
+    kstack_top: u64,
+    krsp: u64,
     pub page_table: PhysFrame,
     _mapped_page: MappedPage,
 }
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Ord, Eq)]
+pub struct Pid(pub usize);
+
+impl Pid {
+    pub fn inner(&self) -> usize {
+        self.0
+    }
+}
 
 pub struct Scheduler {
-    queue: Mutex<VecDeque<Task>>,
-    curr: Mutex<Option<usize>>,
+    tasks: BTreeMap<Pid, Task>,
+    ready: VecDeque<Pid>,
+    current: Pid,
 }
-pub static TASK_QUEUE: Scheduler = Scheduler::new();
+pub static TASK_QUEUE: Mutex<Scheduler> = Mutex::new(Scheduler::new());
+static NEXT_PID: AtomicUsize = AtomicUsize::new(1);
+
+fn alloc_pid() -> Pid {
+    Pid(NEXT_PID.fetch_add(1, Ordering::Relaxed))
+}
 
 impl Task {
     pub fn new(
@@ -288,74 +314,70 @@ impl Task {
         page_table: PhysFrame,
         mapped_page: MappedPage,
     ) -> Task {
+        let kstack = Box::new([0; 4096]);
+        let krsp = kstack.as_ptr() as u64 + 4096;
+        let top = (kstack.as_ptr() as u64 + 4096 as u64) & !0xF;
+        let krsp = top - core::mem::size_of::<Context>() as u64;
+        unsafe {
+            (krsp as *mut Context).write(Context {
+                rip: rip.0,
+                cs: 0x33,
+                rflags: 0x200,
+                rsp: stack_end.0, // the user stack top you already pass in
+                ss: 0x2B,
+                ..Default::default()
+            });
+        }
         Task {
+            pid: alloc_pid(),
             _mapped_page: mapped_page,
+            kstack,
+            krsp,
+            kstack_top: top,
             page_table,
             state: TaskState::Pending {
                 rip: rip.0,
                 rsp: stack_end.0,
             },
-            rsp: 0,
         }
     }
 }
 
 impl Scheduler {
-    pub const fn new() -> Scheduler {
-        Scheduler {
-            queue: Mutex::new(VecDeque::new()),
-            curr: Mutex::new(None),
+    pub const fn new() -> Self {
+        Self {
+            current: Pid(0),
+            tasks: BTreeMap::new(),
+            ready: VecDeque::new(),
         }
     }
-    pub fn add_task(&self, task: Task) {
-        self.queue.lock().push_back(task);
+    pub fn add_task(&mut self, task: Task) {
+        let pid = task.pid;
+        self.tasks.insert(pid, task);
+        self.ready.push_back(pid);
     }
-    pub fn save_context(&self, ctx: &Context) {
-        if let Some(curr) = *self.curr.lock() {
-            self.queue.lock()[curr].rsp = ctx as *const Context as u64;
-            self.queue.lock()[curr].state = TaskState::Running(ctx.clone());
-        }
+    pub fn save_context(&mut self, rsp: u64) {
+        self.tasks.entry(self.current).and_modify(|f| f.krsp = rsp);
     }
+    pub fn run_next(&mut self) -> Pid {
+        let pid = self
+            .ready
+            .pop_front()
+            .expect("no process in the ready queue");
+        self.ready.push_back(pid);
 
-    pub fn run_next(&self, ctx: &Context) -> Option<u64> {
-        let mut guard = self.queue.lock();
-        let len = guard.len();
+        let curr_task = self.tasks.get(&pid).expect("Stale task in ready queue");
 
-        if len > 0 {
-            let curr = self.curr.lock().clone();
-            if let TaskState::Pending { rip, rsp } = guard[0].state
-                && curr.is_none()
-            {
-                *self.curr.lock() = Some(0);
-                drop(guard);
-                jmp_to_usermode(rip, rsp);
-                unreachable!();
-            }
-            let task_state = {
-                let curr = curr.unwrap_or(0);
-                guard[curr].rsp = ctx as *const Context as u64;
-                guard[curr].state = TaskState::Running(ctx.clone());
-                let next = (curr + 1) % guard.len();
-                *self.curr.lock() = Some(next);
-                &mut guard[next]
-            };
-            cr3::write(
-                task_state.page_table.start_address.0,
-                cr3::Cr3Flags::empty(),
-            );
-
-            match task_state.state {
-                TaskState::Pending { rip, rsp } => {
-                    drop(guard);
-                    jmp_to_usermode(rip, rsp);
-                    unreachable!();
-                }
-                TaskState::Running(ref c) => {
-                    return Some(c as *const Context as u64);
-                }
-            }
+        self.current = pid;
+        cr3::write(
+            self.tasks.get(&pid).unwrap().page_table.start_address.0,
+            Cr3Flags::empty(),
+        );
+        update_rsp0(curr_task.kstack_top);
+        unsafe {
+            SYSCALL_KSTACK_TOP = curr_task.kstack_top;
         }
-        None
+        Pid(curr_task.krsp as usize)
     }
 }
 
@@ -365,6 +387,7 @@ pub enum TaskState {
 }
 
 #[derive(Debug, Clone, Default)]
+#[repr(C)]
 pub struct Context {
     pub rbp: u64,
     pub rax: u64,
@@ -432,7 +455,7 @@ pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_b
 
     let stack_top = stack_virt_base + 0x1000;
 
-    TASK_QUEUE.add_task(Task::new(
+    TASK_QUEUE.lock().add_task(Task::new(
         VirtAddr(userspace_fn_virt),
         VirtAddr(stack_top),
         page_table,

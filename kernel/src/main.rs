@@ -10,10 +10,10 @@ use core::panic::PanicInfo;
 use habre::allocator::{ALLOCATOR, init_heap};
 use habre::page::{BITMAP_MEMORY_MANAGER, PHYS_MEM_OFFSET, setup_custom_page_table};
 use habre::pci::{check_all_buses, init_prdt};
-use habre::println;
 use habre::registers::cr3;
 use habre::userspace::{Context, TASK_QUEUE, init_syscalls, start_userspace, userspace_prog_2};
 use habre::{halt, init};
+use habre::{interrupt, println};
 
 #[cfg(test)]
 use habre::test_runner;
@@ -84,13 +84,15 @@ unsafe extern "C" fn kmain() -> ! {
     init_prdt();
     check_all_buses();
     start_userspace();
-    println!("hi");
-    let mut a = 0;
-    loop {
-        println!("{}", a);
-        a += 1;
-        TASK_QUEUE.run_next(&Context::default());
-    }
+    interrupt::enable();
+    halt();
+    // println!("hi");
+    // let mut a = 0;
+    // loop {
+    //     println!("{}", a);
+    //     a += 1;
+    //     TASK_QUEUE.lock().run_next();
+    // }
     // exec_fn_in_userspace(userspace_prog_2 as *const () as u64);
     // println!("done");
     // halt()

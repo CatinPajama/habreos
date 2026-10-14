@@ -173,7 +173,7 @@ pub struct SafeOnceCell<T>(UnsafeCell<Option<T>>);
 unsafe impl<T> Sync for SafeOnceCell<T> {}
 
 impl<T> SafeOnceCell<T> {
-    const fn new() -> SafeOnceCell<T> {
+    pub const fn new() -> SafeOnceCell<T> {
         SafeOnceCell(UnsafeCell::new(None))
     }
     pub fn set(&self, value: T) -> Result<(), &T> {

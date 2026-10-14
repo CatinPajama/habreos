@@ -1,7 +1,9 @@
 use bitflags::bitflags;
 use core::arch::asm;
 use core::mem::size_of;
+use core::ops::Deref;
 use lazy_static::lazy_static;
+use spin::Mutex;
 
 #[repr(C, packed)]
 #[derive(Default)]
@@ -14,7 +16,16 @@ struct TaskStateSegment {
     _reserved_4: u16,
     io_map_base_address: u16,
 }
+impl TaskStateSegment {
+    pub fn set_kernel_stack(&mut self, stack_top: u64) {
+        self.privilege_stack_table[0] = stack_top;
+    }
+}
 
+pub fn update_rsp0(stack_top: u64) {
+    let mut tss = TSS.lock();
+    tss.set_kernel_stack(stack_top);
+}
 const DOUBLE_FAULT_IST_INDEX: u16 = 0;
 
 bitflags! {
@@ -99,7 +110,7 @@ pub struct Gdtr {
 }
 
 lazy_static! {
-    static ref TSS: TaskStateSegment = {
+    static ref TSS: Mutex<TaskStateSegment> = {
         let mut tss = TaskStateSegment::default();
         tss.interrupt_stack_table[DOUBLE_FAULT_IST_INDEX as usize] = {
             const STACK_SIZE: usize = 4096 * 5;
@@ -114,7 +125,7 @@ lazy_static! {
             stack_start + STACK_SIZE as u64
         };
 
-        tss
+        Mutex::new(tss)
     };
     pub static ref GDT: GlobalDescriptorTable = GlobalDescriptorTable::new();
 }
@@ -126,7 +137,7 @@ impl GlobalDescriptorTable {
         gdt.0[1] = GdtEntry::from_flags(GdtEntryFlags::KERNEL_CODE);
         gdt.0[2] = GdtEntry::from_flags(GdtEntryFlags::KERNEL_DATA);
 
-        let tss_base = (&raw const *TSS) as u64;
+        let tss_base = (&raw const *TSS.lock().deref()) as u64;
         let tss_limit = (size_of::<TaskStateSegment>() - 1) as u32;
         gdt.0[3] = GdtEntry::tss_low(tss_base, tss_limit);
         gdt.0[4] = GdtEntry::tss_high(tss_base);
