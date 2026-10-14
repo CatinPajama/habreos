@@ -413,7 +413,7 @@ pub struct Context {
 
 pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_base: u64) {
     let page_table = fresh_page_table_copy();
-    let l4_virt_addr = page_table.start_address.0 + PHYS_MEM_OFFSET.get();
+    let l4_virt_addr = page_table.start_address.0 + unsafe { PHYS_MEM_OFFSET.get_unchecked() };
     let t4 = unsafe { &mut *(l4_virt_addr as *mut PageTable) };
     // let t4 = active_level_4_table();
     let fn_phys_addr = translate_virt_addr_to_phys(VirtAddr(fn_virt_addr), t4).unwrap();

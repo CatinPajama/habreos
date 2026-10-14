@@ -1,6 +1,5 @@
 use bitvec::{order::Lsb0, slice::BitSlice};
 use core::{
-    cell::UnsafeCell,
     fmt,
     marker::PhantomData,
     ops::{Add, DerefMut, Index, IndexMut},
@@ -73,8 +72,8 @@ impl PageTableEntry {
 
 impl AsMut<PageTable> for PageTableEntry {
     fn as_mut(&mut self) -> &mut PageTable {
-        let addr = self.addr().0 + PHYS_MEM_OFFSET.get();
-        unsafe { &mut *(addr as *mut PageTable) }
+        let addr = self.addr().translate();
+        unsafe { addr.as_mut() }
     }
 }
 
@@ -89,8 +88,7 @@ impl PageTable {
         }
     }
     pub fn from_phys_addr<'a>(addr: PhysAddr) -> &'a mut Self {
-        let virt_addr = PHYS_MEM_OFFSET.get() + addr.0;
-        unsafe { &mut *(virt_addr as *mut Self) as &mut Self }
+        unsafe { addr.translate().as_mut() }
     }
     pub fn iter(&self) -> impl Iterator<Item = &PageTableEntry> {
         self.entries.iter()
@@ -168,40 +166,23 @@ impl<T: PageSize> Page<T> {
     }
 }
 
-pub struct SafeOnceCell<T>(UnsafeCell<Option<T>>);
-
-unsafe impl<T> Sync for SafeOnceCell<T> {}
-
-impl<T> Default for SafeOnceCell<T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<T> SafeOnceCell<T> {
-    pub const fn new() -> Self {
-        Self(UnsafeCell::new(None))
-    }
-    pub fn set(&self, value: T) -> Result<(), &T> {
-        if let Some(old) = self.try_get() {
-            return Err(old);
-        }
-        let slot = unsafe { &mut *self.0.get() };
-        let _ = slot.insert(value);
-        Ok(())
-    }
-
-    pub fn try_get(&self) -> Option<&T> {
-        unsafe { &*self.0.get() }.as_ref()
-    }
-
-    pub fn get(&self) -> &T {
-        self.try_get().expect("Cannot Read Uninitialized Data")
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct VirtAddr(pub u64);
+
+impl VirtAddr {
+    pub unsafe fn as_ref<T>(self) -> &'static T {
+        unsafe { &*(self.0 as *const T) }
+    }
+    pub unsafe fn as_mut<T>(self) -> &'static mut T {
+        unsafe { &mut *(self.0 as *mut T) }
+    }
+    pub fn as_ptr<T>(self) -> *const T {
+        self.0 as *const T
+    }
+    pub fn as_mut_ptr<T>(self) -> *mut T {
+        self.0 as *mut T
+    }
+}
 
 impl fmt::LowerHex for VirtAddr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -211,6 +192,15 @@ impl fmt::LowerHex for VirtAddr {
 
 #[derive(Debug, Clone, Copy)]
 pub struct PhysAddr(pub u64);
+
+impl PhysAddr {
+    pub fn translate(self) -> VirtAddr {
+        let phy_mem_offset = PHYS_MEM_OFFSET
+            .get()
+            .expect("Physical Memory Offset has not been set");
+        VirtAddr(self.0 + phy_mem_offset)
+    }
+}
 
 impl fmt::LowerHex for PhysAddr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -235,7 +225,7 @@ pub fn get_page_table_indices(addr: VirtAddr) -> [usize; 4] {
     ]
 }
 
-pub static PHYS_MEM_OFFSET: SafeOnceCell<u64> = SafeOnceCell::new();
+pub static PHYS_MEM_OFFSET: spin::Once<u64> = spin::Once::new();
 
 #[derive(Debug, Copy, Clone)]
 pub struct PhysFrame<Size: PageSize = PageSize4KB> {
@@ -253,9 +243,8 @@ impl<T: PageSize> PhysFrame<T> {
 }
 
 pub fn active_level_4_table<'a>() -> &'a mut PageTable {
-    let (mut addr, _) = cr3::read();
-    addr += PHYS_MEM_OFFSET.get();
-    unsafe { &mut *(addr as *mut PageTable) }
+    let (addr, _) = cr3::read();
+    unsafe { addr.translate().as_mut() }
 }
 
 pub fn translate_virt_addr_to_phys(virt_addr: VirtAddr, t4: &mut PageTable) -> Option<PhysAddr> {
@@ -530,7 +519,7 @@ impl BitmapMemoryManager {
         );
         let slice = unsafe {
             core::slice::from_raw_parts_mut(
-                (index.base + PHYS_MEM_OFFSET.get()) as *mut usize,
+                PhysAddr(index.base).translate().as_mut_ptr(),
                 num_frames.div_ceil(64),
             )
         };
@@ -573,7 +562,9 @@ fn map_region(t4: &mut PageTable, start_addr: u64, end_addr: u64, flags: PageTab
 
     for page_addr in (start_addr_page_aligned..end_addr_page_aligned).step_by(4096) {
         let page: Page<PageSize4KB> = Page::new(VirtAddr(page_addr));
-        let frame = PhysFrame::new(PhysAddr(page_addr - PHYS_MEM_OFFSET.get()));
+        let frame = PhysFrame::new(PhysAddr(
+            page_addr - unsafe { PHYS_MEM_OFFSET.get_unchecked() },
+        ));
         let mut guard = BITMAP_MEMORY_MANAGER.lock();
         page.map_page(t4, frame, guard.deref_mut(), flags);
     }
@@ -609,9 +600,9 @@ pub fn setup_custom_page_table(memory_map: &'static MemoryMapResponse) -> PhysFr
             ),
         ]
     };
-    let l4_virt_addr = l4_frame.start_address.0 + PHYS_MEM_OFFSET.get();
+    let l4_virt_addr = l4_frame.start_address.translate();
 
-    let l4 = unsafe { &mut *(l4_virt_addr as *mut u8).cast::<PageTable>() };
+    let l4 = unsafe { l4_virt_addr.as_mut() };
     for (start, end, flags) in regions {
         map_region(l4, start, end, flags);
     }
@@ -636,14 +627,13 @@ pub fn fresh_page_table_copy() -> PhysFrame {
         .allocate()
         .expect("cudnt get frame for the level 4 page table");
 
-    let l4_virt_addr = l4_frame.start_address.0 + PHYS_MEM_OFFSET.get();
-    let l4 = unsafe { &mut *(l4_virt_addr as *mut PageTable) };
+    let l4_virt_addr = l4_frame.start_address.translate();
+    let l4: &mut PageTable = unsafe { l4_virt_addr.as_mut() };
 
     l4.zero();
 
     let (current_cr3_phys, _) = cr3::read();
-    let current_cr3_virt = current_cr3_phys + PHYS_MEM_OFFSET.get();
-    let current_pml4 = unsafe { &*(current_cr3_virt as *const PageTable) };
+    let current_pml4: &PageTable = unsafe { current_cr3_phys.translate().as_mut() };
 
     for i in 256..512 {
         l4[i] = current_pml4[i];

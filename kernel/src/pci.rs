@@ -46,7 +46,7 @@ pub fn init_prdt() {
 
     assert!(frame.start_address.0 <= u32::MAX as u64);
 
-    let virt = (frame.start_address.0 + PHYS_MEM_OFFSET.get()) as *mut Prdt;
+    let virt = (frame.start_address.0 + unsafe { PHYS_MEM_OFFSET.get_unchecked() }) as *mut Prdt;
     unsafe {
         // placement-new onto the frame itself
         virt.write(Prdt::new(frame.start_address.0 as u32));

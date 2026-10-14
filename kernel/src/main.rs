@@ -64,9 +64,7 @@ unsafe extern "C" fn kmain() -> ! {
 
     let hhdm = HHDM_REQUEST.get_response().expect("no HHDM response");
 
-    PHYS_MEM_OFFSET
-        .set(hhdm.offset())
-        .expect("PHYS MEM OFFSET HAS ALREADY BEEN SET!");
+    PHYS_MEM_OFFSET.call_once(|| hhdm.offset());
 
     BITMAP_MEMORY_MANAGER.lock().init(memory_map);
 

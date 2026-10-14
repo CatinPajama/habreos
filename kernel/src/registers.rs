@@ -61,13 +61,15 @@ pub mod cr2 {
 pub mod cr3 {
     use bitflags::bitflags;
     use core::arch::asm;
-    pub fn read() -> (u64, Cr3Flags) {
+
+    use crate::page::PhysAddr;
+    pub fn read() -> (PhysAddr, Cr3Flags) {
         let mut val;
         unsafe { asm!("mov {0}, cr3", out(reg) val) };
         let phys_addr = val & 0x000F_FFFF_FFFF_F000;
         let flags = Cr3Flags::from_bits_truncate(val);
 
-        (phys_addr, flags)
+        (PhysAddr(phys_addr), flags)
     }
     pub fn write(phys_addr: u64, flags: Cr3Flags) {
         let val = (phys_addr & 0x000F_FFFF_FFFF_F000) | flags.bits();

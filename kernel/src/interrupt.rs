@@ -152,7 +152,10 @@ extern "x86-interrupt" fn ata_handler(stack_frame: InterruptStackFrame) {
         addr = guard.as_ref().expect("PRDT not initialized").prds[0].phy_addr;
     });
     let str = unsafe {
-        core::slice::from_raw_parts((addr as u64 + PHYS_MEM_OFFSET.get()) as *const u8, 50)
+        core::slice::from_raw_parts(
+            (addr as u64 + PHYS_MEM_OFFSET.get_unchecked()) as *const u8,
+            50,
+        )
     };
     str.chunks(16).for_each(|c| {
         println!(
