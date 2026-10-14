@@ -14,7 +14,7 @@ use limine::{
     response::MemoryMapResponse,
 };
 
-use crate::{allocator::ALLOCATOR, println, registers::cr3};
+use crate::{println, registers::cr3};
 
 #[repr(transparent)]
 #[derive(Clone, Copy)]
@@ -88,9 +88,9 @@ impl PageTable {
             entries: [PageTableEntry(0); 512],
         }
     }
-    pub fn from_phys_addr<'a>(addr: PhysAddr) -> &'a mut PageTable {
+    pub fn from_phys_addr<'a>(addr: PhysAddr) -> &'a mut Self {
         let virt_addr = PHYS_MEM_OFFSET.get() + addr.0;
-        unsafe { &mut *(virt_addr as *mut PageTable) as &mut PageTable }
+        unsafe { &mut *(virt_addr as *mut Self) as &mut Self }
     }
     pub fn iter(&self) -> impl Iterator<Item = &PageTableEntry> {
         self.entries.iter()
@@ -160,8 +160,8 @@ pub struct Page<Size = PageSize4KB> {
 }
 
 impl<T: PageSize> Page<T> {
-    pub fn new(addr: VirtAddr) -> Page<T> {
-        Page {
+    pub fn new(addr: VirtAddr) -> Self {
+        Self {
             addr,
             _size: PhantomData::<T>,
         }
@@ -172,9 +172,15 @@ pub struct SafeOnceCell<T>(UnsafeCell<Option<T>>);
 
 unsafe impl<T> Sync for SafeOnceCell<T> {}
 
+impl<T> Default for SafeOnceCell<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<T> SafeOnceCell<T> {
-    pub const fn new() -> SafeOnceCell<T> {
-        SafeOnceCell(UnsafeCell::new(None))
+    pub const fn new() -> Self {
+        Self(UnsafeCell::new(None))
     }
     pub fn set(&self, value: T) -> Result<(), &T> {
         if let Some(old) = self.try_get() {
@@ -213,9 +219,9 @@ impl fmt::LowerHex for PhysAddr {
 }
 
 impl Add<u64> for PhysAddr {
-    type Output = PhysAddr;
+    type Output = Self;
     fn add(self, rhs: u64) -> Self::Output {
-        PhysAddr(self.0 + rhs)
+        Self(self.0 + rhs)
     }
 }
 
@@ -239,7 +245,7 @@ pub struct PhysFrame<Size: PageSize = PageSize4KB> {
 
 impl<T: PageSize> PhysFrame<T> {
     pub fn new(start_address: PhysAddr) -> Self {
-        PhysFrame {
+        Self {
             start_address,
             _size: PhantomData,
         }
@@ -496,8 +502,8 @@ impl Drop for MappedPage {
 }
 
 impl BitmapMemoryManager {
-    fn new() -> BitmapMemoryManager {
-        BitmapMemoryManager { inner: None }
+    fn new() -> Self {
+        Self { inner: None }
     }
     pub fn init(&mut self, memory_map: &'static MemoryMapResponse) {
         let max_addr = memory_map
@@ -605,7 +611,7 @@ pub fn setup_custom_page_table(memory_map: &'static MemoryMapResponse) -> PhysFr
     };
     let l4_virt_addr = l4_frame.start_address.0 + PHYS_MEM_OFFSET.get();
 
-    let l4 = unsafe { &mut *(l4_virt_addr as *mut u8 as *mut PageTable) };
+    let l4 = unsafe { &mut *(l4_virt_addr as *mut u8).cast::<PageTable>() };
     for (start, end, flags) in regions {
         map_region(l4, start, end, flags);
     }

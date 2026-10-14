@@ -8,7 +8,7 @@ pub struct Port<T: PortIO> {
 
 impl<T: PortIO> Port<T> {
     pub const fn new(port: u16) -> Self {
-        Port {
+        Self {
             port,
             _phantom: PhantomData,
         }
@@ -34,7 +34,7 @@ impl PortIO for u8 {
         }
     }
     unsafe fn read(port: u16) -> Self {
-        let value: u8;
+        let value: Self;
         unsafe {
             asm!("in al, dx", out("al") value, in("dx") port);
         }
@@ -49,7 +49,7 @@ impl PortIO for u16 {
         }
     }
     unsafe fn read(port: u16) -> Self {
-        let value: u16;
+        let value: Self;
         unsafe {
             core::arch::asm!("in ax, dx", out("ax") value, in("dx") port);
         }
@@ -64,7 +64,7 @@ impl PortIO for u32 {
         }
     }
     unsafe fn read(port: u16) -> Self {
-        let value: u32;
+        let value: Self;
         unsafe {
             core::arch::asm!("in eax, dx", out("eax") value, in("dx") port);
         }

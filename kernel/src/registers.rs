@@ -8,7 +8,7 @@ pub mod rflag {
             unsafe {
                 asm!("pushfq; pop {}", out(reg) flags, options(nomem, preserves_flags));
             }
-            Rflag(flags)
+            Self(flags)
         }
         pub fn flags(&self) -> RflagFlags {
             RflagFlags::from_bits_truncate(self.0)

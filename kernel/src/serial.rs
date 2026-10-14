@@ -10,9 +10,9 @@ lazy_static! {
 }
 
 impl Serial {
-    fn new(port: u16) -> Serial {
+    fn new(port: u16) -> Self {
         Self::init_serial(port);
-        Serial { port }
+        Self { port }
     }
     fn init_serial(port: u16) {
         unsafe {

@@ -5,13 +5,13 @@
 #![reexport_test_harness_main = "test_main"]
 
 extern crate alloc;
-use core::ops::{Deref, DerefMut};
+use core::ops::DerefMut;
 use core::panic::PanicInfo;
 use habre::allocator::{ALLOCATOR, init_heap};
 use habre::page::{BITMAP_MEMORY_MANAGER, PHYS_MEM_OFFSET, setup_custom_page_table};
 use habre::pci::{check_all_buses, init_prdt};
 use habre::registers::cr3;
-use habre::userspace::{Context, TASK_QUEUE, init_syscalls, start_userspace, userspace_prog_2};
+use habre::userspace::{init_syscalls, start_userspace};
 use habre::{halt, init};
 use habre::{interrupt, println};
 
@@ -19,7 +19,7 @@ use habre::{interrupt, println};
 use habre::test_runner;
 
 use limine::BaseRevision;
-use limine::request::{FramebufferRequest, MemoryMapRequest};
+use limine::request::MemoryMapRequest;
 
 #[used]
 #[unsafe(link_section = ".requests")]

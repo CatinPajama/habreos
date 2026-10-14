@@ -7,7 +7,6 @@ use core::{
 use alloc::{
     boxed::Box,
     collections::{btree_map::BTreeMap, vec_deque::VecDeque},
-    string::String,
 };
 use spin::Mutex;
 
@@ -15,9 +14,9 @@ use crate::{
     gdt::update_rsp0,
     interrupt,
     page::{
-        BITMAP_MEMORY_MANAGER, FrameAllocator, MappedPage, PHYS_MEM_OFFSET, Page, PageSize4KB,
-        PageTable, PageTableEntryFlags, PhysAddr, PhysFrame, VirtAddr, active_level_4_table,
-        fresh_page_table_copy, translate_virt_addr_to_phys,
+        BITMAP_MEMORY_MANAGER, MappedPage, PHYS_MEM_OFFSET, Page, PageSize4KB, PageTable,
+        PageTableEntryFlags, PhysAddr, PhysFrame, VirtAddr, fresh_page_table_copy,
+        translate_virt_addr_to_phys,
     },
     println,
     registers::cr3::{self, Cr3Flags},
@@ -26,9 +25,6 @@ use crate::{
 const MSR_STAR: usize = 0xc0000081;
 const MSR_LSTAR: usize = 0xc0000082;
 const MSR_FMASK: usize = 0xc0000084;
-
-static mut SYSCALL_KSTACK_TOP: u64 = 0;
-static mut USER_RSP_TMP: u64 = 0;
 
 pub fn init_syscalls() {
     let handler_addr = handle_syscall as *const () as u64;
@@ -313,10 +309,10 @@ impl Task {
         stack_end: VirtAddr,
         page_table: PhysFrame,
         mapped_page: MappedPage,
-    ) -> Task {
+    ) -> Self {
         let kstack = Box::new([0; 4096]);
-        let krsp = kstack.as_ptr() as u64 + 4096;
-        let top = (kstack.as_ptr() as u64 + 4096 as u64) & !0xF;
+        let _krsp = kstack.as_ptr() as u64 + 4096;
+        let top = (kstack.as_ptr() as u64 + 4096_u64) & !0xF;
         let krsp = top - core::mem::size_of::<Context>() as u64;
         unsafe {
             (krsp as *mut Context).write(Context {
@@ -328,7 +324,7 @@ impl Task {
                 ..Default::default()
             });
         }
-        Task {
+        Self {
             pid: alloc_pid(),
             _mapped_page: mapped_page,
             kstack,
@@ -340,6 +336,12 @@ impl Task {
                 rsp: stack_end.0,
             },
         }
+    }
+}
+
+impl Default for Scheduler {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -374,9 +376,7 @@ impl Scheduler {
             Cr3Flags::empty(),
         );
         update_rsp0(curr_task.kstack_top);
-        unsafe {
-            SYSCALL_KSTACK_TOP = curr_task.kstack_top;
-        }
+
         Pid(curr_task.krsp as usize)
     }
 }

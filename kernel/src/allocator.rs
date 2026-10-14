@@ -18,7 +18,7 @@ pub struct Locked<A> {
 
 impl<A> Locked<A> {
     pub const fn new(inner: A) -> Self {
-        Locked {
+        Self {
             inner: spin::Mutex::new(inner),
         }
     }
@@ -46,12 +46,12 @@ pub fn init_heap<A: FrameAllocator>(frame_allocator: &mut A) {
 
 pub struct LinkNode {
     size: usize,
-    next: Option<NonNull<LinkNode>>,
+    next: Option<NonNull<Self>>,
 }
 
 impl Default for LinkNode {
     fn default() -> Self {
-        LinkNode {
+        Self {
             size: HEAP_SIZE,
             next: None,
         }
@@ -60,7 +60,7 @@ impl Default for LinkNode {
 
 impl LinkNode {
     fn start(&self) -> usize {
-        self as *const LinkNode as usize
+        self as *const Self as usize
     }
 
     fn end(&self) -> usize {
@@ -77,9 +77,9 @@ impl Cursor {
     fn is_end(&self) -> bool {
         unsafe { self.curr.as_ref().next.is_none() }
     }
-    fn next(mut self) -> Option<Cursor> {
+    fn next(mut self) -> Option<Self> {
         unsafe {
-            self.curr.as_mut().next.map(|next| Cursor {
+            self.curr.as_mut().next.map(|next| Self {
                 prev: self.curr,
                 curr: next,
             })
@@ -88,11 +88,14 @@ impl Cursor {
     fn previous(&self) -> &LinkNode {
         unsafe { self.prev.as_ref() }
     }
+    fn previous_mut(&mut self) -> &mut LinkNode {
+        unsafe { self.prev.as_mut() }
+    }
     fn current(&self) -> &LinkNode {
         unsafe { self.curr.as_ref() }
     }
 
-    fn try_split(self, layout: Layout) -> Result<usize, Cursor> {
+    fn try_split(self, layout: Layout) -> Result<usize, Self> {
         let start_addr = self.current().start();
         let (size, align) = aligned_layout(layout);
 
@@ -108,7 +111,7 @@ impl Cursor {
         let front_padding_size = aligned_payload_start - payload_start;
 
         let rem_size = self.current().end() - payload_end;
-        let Cursor { mut prev, mut curr } = self;
+        let Self { mut prev, mut curr } = self;
         if rem_size < size_of::<LinkNode>() {
             if front_padding_size >= size_of::<LinkNode>() {
                 let front = payload_start as *mut LinkNode;
@@ -147,31 +150,30 @@ impl Cursor {
         Ok(aligned_payload_start)
     }
 
-    fn insert(self, node: &mut LinkNode) -> Option<Cursor> {
+    fn insert(mut self, node: &mut LinkNode) -> Option<Self> {
         let node_start = node.start();
         let curr_start = self.current().start();
 
         if node_start < curr_start {
-            let Cursor { mut prev, curr } = self;
             unsafe {
-                if node.end() == curr.as_ref().start() {
-                    node.size += curr.as_ref().size;
-                    node.next = curr.as_ref().next;
+                if node.end() == self.curr.as_ref().start() {
+                    node.size += self.curr.as_ref().size;
+                    node.next = self.curr.as_ref().next;
                 } else {
-                    node.next = Some(curr);
+                    node.next = Some(self.curr);
                 }
 
-                if prev.as_ref().size > 0 && prev.as_ref().end() == node.start() {
-                    prev.as_mut().size += node.size;
-                    prev.as_mut().next = node.next;
+                if self.previous().size > 0 && self.previous().end() == node.start() {
+                    self.previous_mut().size += node.size;
+                    self.previous_mut().next = node.next;
                 } else {
-                    prev.as_mut().next = Some(NonNull::from_mut(node));
+                    self.previous_mut().next = Some(NonNull::from_mut(node));
                 }
             }
             return None;
         }
 
-        if self.current().next.is_none() {
+        if self.is_end() {
             let mut curr = self.curr;
             unsafe {
                 if curr.as_ref().size > 0 && curr.as_ref().end() == node.start() {
@@ -206,8 +208,8 @@ pub struct FreeList {
 }
 
 impl FreeList {
-    const fn new() -> FreeList {
-        FreeList {
+    const fn new() -> Self {
+        Self {
             head: LinkNode {
                 size: 0,
                 next: None,
@@ -261,7 +263,7 @@ unsafe impl GlobalAlloc for Locked<FreeList> {
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: core::alloc::Layout) {
         let mut guard = self.lock();
-        let node = ptr as *mut LinkNode;
+        let node = ptr.cast::<LinkNode>();
 
         let (size, _) = aligned_layout(layout);
         let mut cursor = guard.cursor().unwrap();

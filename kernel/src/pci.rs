@@ -270,7 +270,7 @@ pub struct PciConfigHeader {
 impl PciConfigHeader {
     pub fn read(bus: u8, slot: u8, func: u8) -> Self {
         let mut header_bytes = [0u8; core::mem::size_of::<Self>()];
-        let ptr = header_bytes.as_mut_ptr() as *mut u32;
+        let ptr = header_bytes.as_mut_ptr().cast::<u32>();
 
         for (i, chunk) in (0..header_bytes.len()).step_by(4).enumerate() {
             let offset = chunk as u8;
@@ -278,7 +278,7 @@ impl PciConfigHeader {
                 *ptr.add(i) = pci_config_read_word(bus, slot, func, offset);
             }
         }
-        unsafe { core::ptr::read(header_bytes.as_ptr() as *const Self) }
+        unsafe { core::ptr::read(header_bytes.as_ptr().cast::<Self>()) }
     }
 }
 

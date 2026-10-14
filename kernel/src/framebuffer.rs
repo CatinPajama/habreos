@@ -1,14 +1,12 @@
-use crate::print;
-use crate::{interrupt::without_interrupts, serial_println};
-use alloc::slice;
+use crate::interrupt::without_interrupts;
 use core::{
     fmt,
-    ptr::{self, slice_from_raw_parts_mut},
+    ptr::{self},
 };
 use lazy_static::lazy_static;
-use limine::{framebuffer::Framebuffer, request::FramebufferRequest};
+use limine::request::FramebufferRequest;
 use noto_sans_mono_bitmap::{
-    FontWeight, RasterHeight, RasterizedChar, get_raster, get_raster_width,
+    FontWeight, RasterHeight, get_raster,
 };
 use spin::Mutex;
 

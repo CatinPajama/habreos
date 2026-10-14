@@ -82,7 +82,7 @@ pub struct GdtEntry(pub u64);
 
 impl GdtEntry {
     pub const fn from_flags(flags: GdtEntryFlags) -> Self {
-        GdtEntry(flags.bits())
+        Self(flags.bits())
     }
 
     pub fn tss_low(base: u64, limit: u32) -> Self {
@@ -92,11 +92,11 @@ impl GdtEntry {
         raw |= 0x89_u64 << 40;
         raw |= (((limit >> 16) & 0x0F) as u64) << 48;
         raw |= ((base >> 24) & 0xFF) << 56;
-        GdtEntry(raw)
+        Self(raw)
     }
 
     pub fn tss_high(base: u64) -> Self {
-        GdtEntry((base >> 32) & 0xFFFF_FFFF)
+        Self((base >> 32) & 0xFFFF_FFFF)
     }
 }
 
@@ -131,8 +131,8 @@ lazy_static! {
 }
 
 impl GlobalDescriptorTable {
-    fn new() -> GlobalDescriptorTable {
-        let mut gdt = GlobalDescriptorTable([GdtEntry::default(); 7]);
+    fn new() -> Self {
+        let mut gdt = Self([GdtEntry::default(); 7]);
 
         gdt.0[1] = GdtEntry::from_flags(GdtEntryFlags::KERNEL_CODE);
         gdt.0[2] = GdtEntry::from_flags(GdtEntryFlags::KERNEL_DATA);

@@ -3,11 +3,10 @@ use crate::page::PHYS_MEM_OFFSET;
 use crate::pci::PRDT;
 use crate::pic::PIC;
 use crate::registers::{cr2, rflag};
-use crate::userspace::{Context, TASK_QUEUE};
+use crate::userspace::TASK_QUEUE;
 use core::arch::{asm, naked_asm};
-use core::str;
 
-use crate::{halt, print, println, serial_println};
+use crate::{halt, println};
 use alloc::string::String;
 use lazy_static::lazy_static;
 
@@ -67,9 +66,9 @@ enum InterruptVectorNumber {
     AtaDma = 0x2E,
 }
 impl Idt {
-    fn new() -> Idt {
+    fn new() -> Self {
         let buffer = [IdtEntry::default(); 256];
-        let mut idt = Idt(buffer);
+        let mut idt = Self(buffer);
         idt.add(
             InterruptVectorNumber::Breakpoint,
             breakpoint_handler as *const () as u64,
@@ -119,7 +118,7 @@ impl Idt {
 
     pub fn init(&self) {
         let idtr = Idtr {
-            limit: size_of::<Idt>() as u16 - 1,
+            limit: size_of::<Self>() as u16 - 1,
             base: &raw const *self as u64,
         };
 

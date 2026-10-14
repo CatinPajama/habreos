@@ -14,8 +14,8 @@ lazy_static::lazy_static! {
 }
 
 impl<const N: usize> Keyboard<N> {
-    fn new() -> Keyboard<N> {
-        Keyboard {
+    fn new() -> Self {
+        Self {
             buffer: [0; N],
             start: 0,
             end: 0,
