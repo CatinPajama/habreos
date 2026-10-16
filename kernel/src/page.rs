@@ -59,14 +59,16 @@ impl PageTableEntry {
         &mut self,
         frame_allocator: &mut A,
         flags: PageTableEntryFlags,
-    ) -> &'a mut PageTable {
+    ) -> Result<&'a mut PageTable, PageMapError> {
         assert!(self.is_unused());
-        let new_frame = frame_allocator.allocate().unwrap();
+        let new_frame = frame_allocator
+            .allocate()
+            .ok_or(PageMapError::FrameAllocationFailed)?;
         self.set_addr(&new_frame.start_address, flags);
 
         let table = PageTable::from_phys_addr(PhysAddr(new_frame.start_address.0));
         table.zero();
-        table
+        Ok(table)
     }
 }
 
@@ -126,7 +128,7 @@ impl fmt::Debug for PageTableEntry {
 }
 
 pub trait PageSize {
-    const SIZE: usize;
+    const LEVEL: u8;
     const OFFSET_MASK: u64;
 }
 
@@ -134,21 +136,21 @@ pub trait PageSize {
 pub struct PageSize4KB;
 
 impl PageSize for PageSize4KB {
-    const SIZE: usize = 4096;
+    const LEVEL: u8 = 1;
     const OFFSET_MASK: u64 = 0xFFF;
 }
 
 pub struct PageSize2MB;
 
 impl PageSize for PageSize2MB {
-    const SIZE: usize = 1024 * 1024 * 2;
+    const LEVEL: u8 = 2;
     const OFFSET_MASK: u64 = 0x001F_FFFF;
 }
 
 pub struct PageSize1GB;
 
 impl PageSize for PageSize1GB {
-    const SIZE: usize = 1024 * 1024 * 1024;
+    const LEVEL: u8 = 3;
     const OFFSET_MASK: u64 = 0x3FFF_FFFF;
 }
 #[derive(Clone, Copy, Debug)]
@@ -286,113 +288,138 @@ pub fn translate_virt_addr_to_phys(virt_addr: VirtAddr, t4: &mut PageTable) -> O
     Some(t1[t1i].addr() + offset)
 }
 
-impl Page<PageSize1GB> {
-    fn map_page<A: FrameAllocator>(
-        self,
-        t4: &mut PageTable,
-        frame: PhysFrame<PageSize1GB>,
-        frame_allocator: &mut A,
-        mut flags: PageTableEntryFlags,
-    ) -> bool {
-        flags |= PageTableEntryFlags::HUGE_PAGE;
+#[derive(Debug, thiserror::Error)]
+pub enum PageMapError {
+    #[error("Present Flag was missing in the flags, while mapping page")]
+    PresentFlagMissing,
 
-        let [t4i, t3i, _, _] = get_page_table_indices(self.addr);
+    #[error("Huge Page Flag was missing in the flags, while mapping page")]
+    HugePageFlagMissing,
 
-        // let t4 = active_level_4_table();
-        let t3 = walk_or_create(t4, frame_allocator, t4i, flags);
+    #[error("This Page had been mapped previously")]
+    PreviouslyMapped,
 
-        let entry = &mut t3[t3i];
+    #[error("Mapping to a region, whose parent entry already has huge page flag")]
+    ParentEntryHugePage,
 
-        if entry.is_unused() {
-            entry.set_addr(&frame.start_address, flags);
-            unsafe {
-                core::arch::asm!("invlpg [{}]", in(reg) self.addr.0);
-            }
-            true
-        } else {
-            false
-        }
-    }
+    #[error("Frame allocation failed, while creating a page table")]
+    FrameAllocationFailed,
 }
 
-impl Page<PageSize2MB> {
-    fn map_page<A: FrameAllocator>(
-        self,
-        t4: &mut PageTable,
-        frame: PhysFrame<PageSize2MB>,
-        frame_allocator: &mut A,
-        mut flags: PageTableEntryFlags,
-    ) -> bool {
-        flags |= PageTableEntryFlags::HUGE_PAGE;
-        let [t4i, t3i, t2i, _t1i] = get_page_table_indices(self.addr);
+#[derive(Debug, thiserror::Error)]
+pub enum PageUnmapError {
+    #[error("Page is not mapped")]
+    NotMapped,
 
-        // let t4 = active_level_4_table();
+    #[error("Page lies inside a larger huge page mapping")]
+    ParentEntryHugePage,
 
-        let t3 = walk_or_create(t4, frame_allocator, t4i, flags);
-        let t2 = walk_or_create(t3, frame_allocator, t3i, flags);
-        let entry = &mut t2[t2i];
-        if entry.is_unused() {
-            entry.set_addr(&frame.start_address, flags);
-            unsafe {
-                core::arch::asm!("invlpg [{}]", in(reg) self.addr.0);
-            }
-            true
-        } else {
-            false
-        }
-    }
+    #[error("Entry is a page table, not a huge page mapping of this size")]
+    NotAHugePage,
 }
 
-impl Page<PageSize4KB> {
+fn unmap_leaf<T: PageSize>(
+    entry: &mut PageTableEntry,
+    addr: VirtAddr,
+) -> Result<PhysFrame<T>, PageUnmapError> {
+    if entry.is_unused() {
+        return Err(PageUnmapError::NotMapped);
+    }
+
+    if T::LEVEL > 1 && !entry.flags().contains(PageTableEntryFlags::HUGE_PAGE) {
+        return Err(PageUnmapError::NotAHugePage);
+    }
+
+    let frame = PhysFrame::new(entry.addr());
+    entry.set_unused();
+
+    unsafe {
+        core::arch::asm!("invlpg [{}]", in(reg) addr.0, options(nostack, preserves_flags));
+    }
+
+    Ok(frame)
+}
+
+impl<T: PageSize> Page<T> {
     pub fn map_page<A: FrameAllocator>(
         self,
         t4: &mut PageTable,
-        frame: PhysFrame<PageSize4KB>,
+        frame: PhysFrame<T>,
         frame_allocator: &mut A,
         flags: PageTableEntryFlags,
-    ) -> bool {
+    ) -> Result<(), PageMapError> {
+        flags
+            .contains(PageTableEntryFlags::PRESENT)
+            .ok_or(PageMapError::PresentFlagMissing)?;
+
         let [t4i, t3i, t2i, t1i] = get_page_table_indices(self.addr);
-        // let t4 = active_level_4_table();
-        let t3 = walk_or_create(t4, frame_allocator, t4i, flags);
-        let t2 = walk_or_create(t3, frame_allocator, t3i, flags);
-        let t1 = walk_or_create(t2, frame_allocator, t2i, flags);
-        let entry = &mut t1[t1i];
-        if entry.is_unused() {
+
+        let intermediate_flags = flags
+            & (PageTableEntryFlags::WRITABLE
+                | PageTableEntryFlags::PRESENT
+                | PageTableEntryFlags::USER_ACCESSIBLE);
+
+        let t3_table = walk_or_create(t4, frame_allocator, t4i, intermediate_flags)?;
+
+        if T::LEVEL == 3 {
+            flags
+                .contains(PageTableEntryFlags::HUGE_PAGE)
+                .ok_or(PageMapError::HugePageFlagMissing)?;
+
+            let entry = &mut t3_table[t3i];
+
+            (!entry.flags().contains(PageTableEntryFlags::PRESENT))
+                .ok_or(PageMapError::PreviouslyMapped)?;
+
             entry.set_addr(&frame.start_address, flags);
-            unsafe {
-                core::arch::asm!("invlpg [{}]", in(reg) self.addr.0);
-            }
-            true
-        } else {
-            false
+            return Ok(());
         }
+
+        let t2_table = walk_or_create(t3_table, frame_allocator, t3i, intermediate_flags)?;
+
+        if T::LEVEL == 2 {
+            flags
+                .contains(PageTableEntryFlags::HUGE_PAGE)
+                .ok_or(PageMapError::HugePageFlagMissing)?;
+
+            let entry = &mut t2_table[t2i];
+
+            (!entry.flags().contains(PageTableEntryFlags::PRESENT))
+                .ok_or(PageMapError::PreviouslyMapped)?;
+
+            entry.set_addr(&frame.start_address, flags);
+            return Ok(());
+        }
+
+        let t1_table = walk_or_create(t2_table, frame_allocator, t2i, intermediate_flags)?;
+        let entry = &mut t1_table[t1i];
+
+        (!entry.flags().contains(PageTableEntryFlags::PRESENT))
+            .ok_or(PageMapError::PreviouslyMapped)?;
+
+        entry.set_addr(&frame.start_address, flags);
+
+        Ok(())
     }
-    pub fn unmap(&mut self, t4: &mut PageTable) -> Option<PhysFrame<PageSize4KB>> {
+
+    pub fn unmap(&self, t4: &mut PageTable) -> Result<PhysFrame<T>, PageUnmapError> {
         let [t4i, t3i, t2i, t1i] = get_page_table_indices(self.addr);
-        // let t4 = active_level_4_table();
 
-        let t3 = walk(t4, t4i).unwrap();
-        let t2 = walk(t3, t3i).unwrap();
-        let t1 = walk(t2, t2i).unwrap();
-
-        let entry = &mut t1[t1i];
-
-        if entry.is_unused() {
-            return None;
+        let t3 = walk_for_unmap(t4, t4i)?;
+        if T::LEVEL == 3 {
+            return unmap_leaf(&mut t3[t3i], self.addr);
         }
 
-        let frame_addr = entry.addr();
-        let frame = PhysFrame::new(frame_addr);
-
-        entry.set_unused();
-
-        unsafe {
-            core::arch::asm!("invlpg [{}]", in(reg) self.addr.0);
+        let t2 = walk_for_unmap(t3, t3i)?;
+        if T::LEVEL == 2 {
+            return unmap_leaf(&mut t2[t2i], self.addr);
         }
 
-        Some(frame)
+        let t1 = walk_for_unmap(t2, t2i)?;
+        unmap_leaf(&mut t1[t1i], self.addr)
     }
 }
+
 #[derive(Debug)]
 enum WalkError {
     MappedHugePage(PhysAddr),
@@ -412,17 +439,30 @@ fn walk(page_table: &mut PageTable, index: usize) -> Result<&mut PageTable, Walk
     }
 }
 
+fn walk_for_unmap(table: &mut PageTable, index: usize) -> Result<&mut PageTable, PageUnmapError> {
+    walk(table, index).map_err(|e| match e {
+        WalkError::MappedHugePage(_) => PageUnmapError::ParentEntryHugePage,
+        WalkError::PageUnmapped => PageUnmapError::NotMapped,
+    })
+}
+
 fn walk_or_create<'a, A: FrameAllocator>(
     page_table: &'a mut PageTable,
     frame_allocator: &mut A,
     index: usize,
     flags: PageTableEntryFlags,
-) -> &'a mut PageTable {
-    if page_table[index].is_unused() {
-        page_table[index].create_new_table(frame_allocator, flags)
-    } else {
-        page_table[index].as_mut()
+) -> Result<&'a mut PageTable, PageMapError> {
+    let entry = &mut page_table[index];
+    if entry.is_unused() {
+        return entry.create_new_table(frame_allocator, flags);
     }
+    if entry.flags().contains(PageTableEntryFlags::HUGE_PAGE) {
+        return Err(PageMapError::ParentEntryHugePage);
+    }
+
+    entry.update(flags);
+
+    Ok(entry.as_mut())
 }
 
 pub trait FrameAllocator {
@@ -473,7 +513,7 @@ impl MappedPage {
         let mut guard = BITMAP_MEMORY_MANAGER.lock();
         let frame = guard.allocate().unwrap();
         let page: Page<PageSize4KB> = Page::new(virt_addr);
-        page.map_page(t4, frame, guard.deref_mut(), flags);
+        page.map_page(t4, frame, guard.deref_mut(), flags).unwrap();
 
         Self { frame, page }
     }
@@ -486,7 +526,7 @@ impl MappedPage {
 impl Drop for MappedPage {
     fn drop(&mut self) {
         BITMAP_MEMORY_MANAGER.lock().deallocate(&self.frame);
-        self.page.unmap(active_level_4_table());
+        self.page.unmap(active_level_4_table()).unwrap();
     }
 }
 
@@ -539,85 +579,6 @@ impl BitmapMemoryManager {
         }
         self.inner = Some(bit_slice);
     }
-}
-
-unsafe extern "C" {
-    static __text_start: u8;
-    static __text_end: u8;
-    static __rodata_start: u8;
-    static __rodata_end: u8;
-    static __data_start: u8;
-    static __data_end: u8;
-    static __bss_start: u8;
-    static __bss_end: u8;
-}
-
-fn addr(sym: &u8) -> u64 {
-    sym as *const u8 as u64
-}
-
-fn map_region(t4: &mut PageTable, start_addr: u64, end_addr: u64, flags: PageTableEntryFlags) {
-    let start_addr_page_aligned = start_addr & !0xFFF;
-    let end_addr_page_aligned = end_addr.next_multiple_of(4096);
-
-    for page_addr in (start_addr_page_aligned..end_addr_page_aligned).step_by(4096) {
-        let page: Page<PageSize4KB> = Page::new(VirtAddr(page_addr));
-        let frame = PhysFrame::new(PhysAddr(
-            page_addr - unsafe { PHYS_MEM_OFFSET.get_unchecked() },
-        ));
-        let mut guard = BITMAP_MEMORY_MANAGER.lock();
-        page.map_page(t4, frame, guard.deref_mut(), flags);
-    }
-}
-
-pub fn setup_custom_page_table(memory_map: &'static MemoryMapResponse) -> PhysFrame {
-    let l4_frame = fresh_page_table_copy();
-    let regions = unsafe {
-        [
-            (
-                addr(&__text_start),
-                addr(&__text_end),
-                PageTableEntryFlags::PRESENT,
-            ),
-            (
-                addr(&__rodata_start),
-                addr(&__rodata_end),
-                PageTableEntryFlags::PRESENT | PageTableEntryFlags::NO_EXECUTE,
-            ),
-            (
-                addr(&__data_start),
-                addr(&__data_end),
-                PageTableEntryFlags::PRESENT
-                    | PageTableEntryFlags::WRITABLE
-                    | PageTableEntryFlags::NO_EXECUTE,
-            ),
-            (
-                addr(&__bss_start),
-                addr(&__bss_end),
-                PageTableEntryFlags::PRESENT
-                    | PageTableEntryFlags::WRITABLE
-                    | PageTableEntryFlags::NO_EXECUTE,
-            ),
-        ]
-    };
-    let l4_virt_addr = l4_frame.start_address.translate();
-
-    let l4 = unsafe { l4_virt_addr.as_mut() };
-    for (start, end, flags) in regions {
-        map_region(l4, start, end, flags);
-    }
-
-    let mut max_ram_bytes: u64 = 0;
-
-    for entry in memory_map.entries() {
-        if entry.entry_type == limine::memory_map::EntryType::USABLE {
-            let entry_end = entry.base + entry.length;
-            if entry_end > max_ram_bytes {
-                max_ram_bytes = entry_end;
-            }
-        }
-    }
-    l4_frame
 }
 
 pub fn fresh_page_table_copy() -> PhysFrame {

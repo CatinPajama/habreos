@@ -431,7 +431,8 @@ pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_b
             PageTableEntryFlags::PRESENT
                 | PageTableEntryFlags::WRITABLE
                 | PageTableEntryFlags::USER_ACCESSIBLE,
-        );
+        )
+        .unwrap();
     }
 
     let mapped_page = MappedPage::allocate(

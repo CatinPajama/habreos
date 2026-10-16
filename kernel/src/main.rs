@@ -8,7 +8,7 @@ extern crate alloc;
 use core::ops::DerefMut;
 use core::panic::PanicInfo;
 use habre::allocator::{ALLOCATOR, init_heap};
-use habre::page::{BITMAP_MEMORY_MANAGER, PHYS_MEM_OFFSET, setup_custom_page_table};
+use habre::page::{BITMAP_MEMORY_MANAGER, PHYS_MEM_OFFSET, fresh_page_table_copy};
 use habre::pci::{check_all_buses, init_prdt};
 use habre::registers::cr3;
 use habre::userspace::{init_syscalls, start_userspace};
@@ -68,7 +68,7 @@ unsafe extern "C" fn kmain() -> ! {
 
     BITMAP_MEMORY_MANAGER.lock().init(memory_map);
 
-    let custom_page_table_frame = setup_custom_page_table(memory_map);
+    let custom_page_table_frame = fresh_page_table_copy();
 
     {
         cr3::write(

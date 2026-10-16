@@ -37,10 +37,9 @@ pub fn init_heap<A: FrameAllocator>(frame_allocator: &mut A) {
             t4,
             frame,
             frame_allocator,
-            PageTableEntryFlags::PRESENT
-                | PageTableEntryFlags::WRITABLE
-                | PageTableEntryFlags::USER_ACCESSIBLE,
-        );
+            PageTableEntryFlags::PRESENT | PageTableEntryFlags::WRITABLE,
+        )
+        .unwrap();
     }
 }
 
