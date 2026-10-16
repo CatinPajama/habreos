@@ -55,6 +55,10 @@ pub fn init_syscalls() {
 #[unsafe(naked)]
 unsafe fn handle_syscall() {
     naked_asm!(
+        "mov [{scratch}], rax",
+        "mov rax, [{kstack}]",
+        "xchg rsp, rax",
+        "push rax",
         "push rcx",
         "push r11",
         "push rbp",
@@ -69,9 +73,13 @@ unsafe fn handle_syscall() {
         "push r13",
         "push r14",
         "push r15",
+
+        "mov rax, [{scratch}]",
+
         "mov rcx, r10",
         "push rax",
-        "call {}",
+        "call {handler}",
+
         "pop rax",
         "pop r15",
         "pop r14",
@@ -87,8 +95,13 @@ unsafe fn handle_syscall() {
         "pop rbp",
         "pop r11",
         "pop rcx",
+
+        "pop rsp",
         "sysretq",
-        sym syscall_inner
+
+        scratch = sym SCRATCH_RAX,
+        kstack = sym CURRENT_TASK_KSTACK,
+        handler = sym syscall_inner
     );
 }
 
@@ -102,6 +115,7 @@ extern "C" fn syscall_inner(
     _arg6: u64,
     syscall: u64,
 ) {
+    interrupt::enable();
     if syscall == 1 {
         let slice = unsafe { core::slice::from_raw_parts(arg1 as *const u8, arg2 as usize) };
         println!("{}", unsafe { str::from_utf8_unchecked(slice) });
@@ -297,6 +311,8 @@ pub struct Scheduler {
     current: Pid,
 }
 pub static TASK_QUEUE: Mutex<Scheduler> = Mutex::new(Scheduler::new());
+static mut CURRENT_TASK_KSTACK: u64 = 0;
+static mut SCRATCH_RAX: u64 = 0;
 static NEXT_PID: AtomicUsize = AtomicUsize::new(1);
 
 fn alloc_pid() -> Pid {
@@ -375,6 +391,10 @@ impl Scheduler {
             self.tasks.get(&pid).unwrap().page_table.start_address.0,
             Cr3Flags::empty(),
         );
+        // cuz single core
+        unsafe {
+            CURRENT_TASK_KSTACK = curr_task.kstack_top;
+        }
         update_rsp0(curr_task.kstack_top);
 
         Pid(curr_task.krsp as usize)
