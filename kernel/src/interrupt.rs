@@ -190,10 +190,13 @@ extern "C" fn switch_task(rsp: u64) -> u64 {
     // let ctx: *const Context = rsp as *const Context;
     TASK_QUEUE.lock().save_context(rsp);
     PIC.lock().pic_send_eoi(0x20);
+
+    TASK_QUEUE.lock().clear_zombies();
     let rsp = TASK_QUEUE
         .lock()
         .run_next()
         .expect("no process in the queue");
+
     // println!("switching task {rsp}");
     rsp
 }

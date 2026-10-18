@@ -6,7 +6,7 @@ use core::{
 
 use alloc::{
     boxed::Box,
-    collections::{btree_map::BTreeMap, vec_deque::VecDeque},
+    collections::{LinkedList, btree_map::BTreeMap, vec_deque::VecDeque},
 };
 use spin::Mutex;
 
@@ -315,6 +315,7 @@ impl Pid {
 
 pub struct Scheduler {
     tasks: BTreeMap<Pid, Task>,
+    zombies: LinkedList<Pid>,
     ready: VecDeque<Pid>,
     current: Pid,
 }
@@ -375,6 +376,7 @@ impl Scheduler {
             current: Pid(0),
             tasks: BTreeMap::new(),
             ready: VecDeque::new(),
+            zombies: LinkedList::new(),
         }
     }
     pub fn add_task(&mut self, task: Task) {
@@ -405,6 +407,14 @@ impl Scheduler {
     pub fn exit_current(&mut self) {
         let pid = self.current;
         self.ready.retain(|p| *p != pid);
+        self.zombies.push_back(pid);
+    }
+
+    pub fn clear_zombies(&mut self) {
+        while let Some(pid) = self.zombies.pop_front() {
+            println!("removing pids {}", pid.0);
+            self.tasks.remove(&pid);
+        }
     }
 }
 
@@ -448,18 +458,21 @@ pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_b
     let fn_page_offset = fn_phys_addr.0 - page_phys_start;
     let userspace_fn_virt = code_virt_base + fn_page_offset;
 
-    let page = Page::<PageSize4KB>::new(VirtAddr(code_virt_base));
     {
         let mut guard = BITMAP_MEMORY_MANAGER.lock();
-        page.map_page(
-            t4,
-            PhysFrame::new(PhysAddr(page_phys_start)),
-            guard.deref_mut(),
-            PageTableEntryFlags::PRESENT
-                | PageTableEntryFlags::WRITABLE
-                | PageTableEntryFlags::USER_ACCESSIBLE,
-        )
-        .unwrap();
+
+        for i in 0..4 {
+            let page = Page::<PageSize4KB>::new(VirtAddr(code_virt_base + i * 0x1000));
+            page.map_page(
+                t4,
+                PhysFrame::new(PhysAddr(page_phys_start + i * 0x1000)),
+                guard.deref_mut(),
+                PageTableEntryFlags::PRESENT
+                    | PageTableEntryFlags::WRITABLE
+                    | PageTableEntryFlags::USER_ACCESSIBLE,
+            )
+            .unwrap();
+        }
     }
 
     let mapped_page = MappedPage::allocate(
@@ -617,6 +630,6 @@ pub fn userspace_bounce() -> ! {
 
 pub fn start_userspace() {
     spawn_userspace_task(userspace_bounce as *const () as u64, 0x400000, 0x800000);
-    spawn_userspace_task(userspace_countdown as *const () as u64, 0x401000, 0x801000);
-    spawn_userspace_task(userspace_fib as *const () as u64, 0x402000, 0x802000);
+    spawn_userspace_task(userspace_countdown as *const () as u64, 0x402000, 0x801000);
+    spawn_userspace_task(userspace_fib as *const () as u64, 0x404000, 0x802000);
 }
