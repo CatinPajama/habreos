@@ -190,9 +190,12 @@ extern "C" fn switch_task(rsp: u64) -> u64 {
     // let ctx: *const Context = rsp as *const Context;
     TASK_QUEUE.lock().save_context(rsp);
     PIC.lock().pic_send_eoi(0x20);
-    let rsp = TASK_QUEUE.lock().run_next().inner();
+    let rsp = TASK_QUEUE
+        .lock()
+        .run_next()
+        .expect("no process in the queue");
     // println!("switching task {rsp}");
-    rsp as u64
+    rsp
 }
 
 extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStackFrame) {

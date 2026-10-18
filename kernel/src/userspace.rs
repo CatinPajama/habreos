@@ -105,6 +105,12 @@ unsafe fn handle_syscall() {
     );
 }
 
+#[repr(C)]
+pub enum SyscallNumber {
+    Println = 1,
+    Exit = 2,
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn syscall_inner(
     arg1: u64,
@@ -116,9 +122,11 @@ extern "C" fn syscall_inner(
     syscall: u64,
 ) {
     interrupt::enable();
-    if syscall == 1 {
+    if syscall == SyscallNumber::Println as u64 {
         let slice = unsafe { core::slice::from_raw_parts(arg1 as *const u8, arg2 as usize) };
         println!("{}", unsafe { str::from_utf8_unchecked(slice) });
+    } else if syscall == SyscallNumber::Exit as u64 {
+        interrupt::without_interrupts(|| TASK_QUEUE.lock().exit_current());
     } else {
         println!(
             "{} {arg1} {arg2} {arg3} interrupt:{}",
@@ -377,27 +385,26 @@ impl Scheduler {
     pub fn save_context(&mut self, rsp: u64) {
         self.tasks.entry(self.current).and_modify(|f| f.krsp = rsp);
     }
-    pub fn run_next(&mut self) -> Pid {
-        let pid = self
-            .ready
-            .pop_front()
-            .expect("no process in the ready queue");
+    pub fn run_next(&mut self) -> Option<u64> {
+        let pid = self.ready.pop_front()?;
         self.ready.push_back(pid);
 
-        let curr_task = self.tasks.get(&pid).expect("Stale task in ready queue");
+        let curr_task = self.tasks.get(&pid)?;
 
         self.current = pid;
-        cr3::write(
-            self.tasks.get(&pid).unwrap().page_table.start_address.0,
-            Cr3Flags::empty(),
-        );
+        cr3::write(curr_task.page_table.start_address.0, Cr3Flags::empty());
         // cuz single core
         unsafe {
             CURRENT_TASK_KSTACK = curr_task.kstack_top;
         }
         update_rsp0(curr_task.kstack_top);
 
-        Pid(curr_task.krsp as usize)
+        Some(curr_task.krsp)
+    }
+
+    pub fn exit_current(&mut self) {
+        let pid = self.current;
+        self.ready.retain(|p| *p != pid);
     }
 }
 
@@ -484,7 +491,7 @@ pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_b
     ));
 }
 
-/// Counts down 9..0 then prints LIFTOFF!, forever.
+/// Counts down 9..0, prints LIFTOFF!, then exits via the exit syscall.
 pub fn userspace_countdown() -> ! {
     unsafe {
         asm!(
@@ -515,10 +522,11 @@ pub fn userspace_countdown() -> ! {
                 mov rsi, 8
                 syscall
 
-                mov rcx, 90000000
-            6:  dec rcx
-                jnz 6b
-                jmp 2b
+                mov rax, 2
+                xor rdi, rdi
+                syscall
+
+            6:  jmp 6b
             5:  .ascii \"LIFTOFF!\"
             ",
             options(noreturn)
