@@ -251,7 +251,7 @@ unsafe impl GlobalAlloc for Locked<FreeList> {
         loop {
             match cursor.try_split(layout) {
                 Ok(addr) => {
-                    println!("{:x}", addr);
+                    // println!("{:x}", addr);
                     return addr as *mut u8;
                 }
                 Err(cursor_) => {
