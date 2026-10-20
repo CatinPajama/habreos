@@ -8,10 +8,11 @@ extern crate alloc;
 use core::ops::DerefMut;
 use core::panic::PanicInfo;
 use habre::allocator::{ALLOCATOR, init_heap};
+use habre::interrupt::without_interrupts;
 use habre::page::{BITMAP_MEMORY_MANAGER, PHYS_MEM_OFFSET, fresh_page_table_copy};
-use habre::pci::{check_all_buses, init_prdt};
+use habre::pci::{DISK_MANAGER, DiskRequest, check_all_buses, init_prdt};
 use habre::registers::cr3;
-use habre::userspace::{init_syscalls, start_userspace};
+use habre::userspace::{Pid, init_syscalls, start_userspace};
 use habre::{halt, init};
 use habre::{interrupt, println};
 
@@ -79,8 +80,44 @@ unsafe extern "C" fn kmain() -> ! {
 
     init_heap(BITMAP_MEMORY_MANAGER.lock().deref_mut());
     ALLOCATOR.lock().init();
-    init_prdt();
+    // init_prdt();
     check_all_buses();
+
+    DISK_MANAGER
+        .lock()
+        .as_mut()
+        .unwrap()
+        .enqueue(DiskRequest {
+            lba: 0,
+            sector_count: 1,
+            slave: false,
+            pid: Pid(0),
+        })
+        .unwrap();
+
+    DISK_MANAGER
+        .lock()
+        .as_mut()
+        .unwrap()
+        .enqueue(DiskRequest {
+            lba: 0,
+            sector_count: 1,
+            slave: false,
+            pid: Pid(0),
+        })
+        .unwrap();
+    //
+    // DISK_MANAGER
+    //     .lock()
+    //     .as_mut()
+    //     .unwrap()
+    //     .enqueue(DiskRequest {
+    //         lba: 0,
+    //         sector_count: 1,
+    //         slave: false,
+    //         pid: Pid(0),
+    //     })
+    //     .unwrap();
     start_userspace();
     interrupt::enable();
     halt();

@@ -1,3 +1,4 @@
+use alloc::{collections::VecDeque, vec::Vec};
 use bitflags::bitflags;
 use bitpiece::{B3, B5, B7, bitpiece};
 use lazy_static::lazy_static;
@@ -7,16 +8,113 @@ use crate::{
     interrupt::without_interrupts,
     page::{BITMAP_MEMORY_MANAGER, FrameAllocator as _, PHYS_MEM_OFFSET},
     port, println, serial_println,
+    userspace::Pid,
 };
 
 use port::PortIO;
 
 const PRDT_LIMIT: usize = 8;
 
-struct DiskRequest {
-    lba: usize,
-    sector_count: u16,
-    slave: bool,
+pub struct DiskManager<const N: usize> {
+    pub prdt: &'static mut Prdt,
+    current_request: Option<DiskRequest>,
+    queue: VecDeque<DiskRequest>,
+    header: PciConfigHeader,
+    // bus: u8,
+    // slot: u8,
+    // f: u8,
+}
+
+impl<const N: usize> DiskManager<N> {
+    fn new(header: PciConfigHeader) -> Self {
+        Self {
+            prdt: init_prdt(),
+            header,
+            queue: VecDeque::new(),
+            current_request: None,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DiskError {
+    #[error("Disk is currently busy")]
+    DiskQueueFull,
+}
+
+impl<const N: usize> DiskManager<N> {
+    pub fn enqueue(&mut self, request: DiskRequest) -> Result<(), DiskError> {
+        if self.queue.len() >= N {
+            return Err(DiskError::DiskQueueFull);
+        }
+
+        if self.current_request.is_none() {
+            self.current_request = Some(request);
+            self.start_dma()?;
+        } else {
+            self.queue.push_back(request);
+        }
+        Ok(())
+    }
+
+    pub fn consume(&mut self) -> Result<DiskRequest, DiskError> {
+        let disk_request = self
+            .current_request
+            .take()
+            .expect("Cannot consume empty request");
+        self.current_request = self.queue.pop_front();
+        Ok(disk_request)
+    }
+
+    pub fn reset(&mut self) {
+        let reg = (self.header.bar4 & 0xFFFC) as u16;
+        unsafe {
+            port::PortIO::write(reg, ATACommand::empty().bits());
+            port::PortIO::write(reg + 2, 0x6_u8);
+            let _: u8 = port::PortIO::read(reg + 2);
+        }
+    }
+
+    pub fn start_dma(&mut self) -> Result<(), DiskError> {
+        if self.current_request.is_none() {
+            return Ok(());
+        }
+        println!("Started DMA");
+        self.prdt.allocate(512);
+        // mask it since
+        // bar can be of two types, I/O or Memory BAR, which is recognized by
+        // last bits
+        let reg = (self.header.bar4 & 0xFFFC) as u16;
+        let prdt_phys: u32 = self.prdt.frame_addr;
+
+        unsafe {
+            // 2. Prepare a PRDT in system memory
+            port::PortIO::write(reg + 0x4, prdt_phys);
+
+            // 3. Set the direction of the data transfer by setting the Read/Write bit in the Bus Master Command Register.
+            port::PortIO::write(reg, ATACommand::RW.bits());
+
+            // 4. Clear the Error and Interrupt bit in the Bus Master Status Register.
+            port::PortIO::write(reg + 0x2, (ATAStatus::OTHER_IRQ | ATAStatus::ERROR).bits());
+
+            ata_read_dma_ext(
+                self.current_request
+                    .as_mut()
+                    .expect("Dma started on a non existing request"),
+            );
+
+            port::PortIO::write(reg, (ATACommand::RW | ATACommand::START).bits());
+        }
+
+        Ok(())
+    }
+}
+#[derive(Debug, Clone)]
+pub struct DiskRequest {
+    pub lba: usize,
+    pub sector_count: u16,
+    pub slave: bool,
+    pub pid: Pid,
 }
 
 #[repr(C, align(32))]
@@ -31,10 +129,10 @@ pub struct Prdt {
 }
 
 lazy_static! {
-    pub static ref PRDT: Mutex<Option<&'static mut Prdt>> = Mutex::new(None);
+    pub static ref DISK_MANAGER: Mutex<Option<DiskManager<8>>> = Mutex::new(None);
 }
 
-pub fn init_prdt() {
+pub fn init_prdt() -> &'static mut Prdt {
     assert!(
         core::mem::size_of::<Prdt>() <= 4096,
         "Prdt must fit in a single frame"
@@ -50,7 +148,7 @@ pub fn init_prdt() {
     unsafe {
         // placement-new onto the frame itself
         virt.write(Prdt::new(frame.start_address.0 as u32));
-        *PRDT.lock() = Some(&mut *virt);
+        &mut *virt
     }
 }
 
@@ -126,14 +224,15 @@ const ATA_LBA_HIGH: u16 = 0x1F5;
 const ATA_DRIVE_HEAD: u16 = 0x1F6;
 const ATA_COMMAND: u16 = 0x1F7;
 
-pub fn ata_read_dma_ext(disk_request: DiskRequest) {
+pub fn ata_read_dma_ext(disk_request: &DiskRequest) {
     let DiskRequest {
         slave,
         sector_count,
         lba,
+        pid: _,
     } = disk_request;
 
-    let slavebit: u8 = if slave { 1 } else { 0 };
+    let slavebit: u8 = if *slave { 1 } else { 0 };
 
     unsafe {
         PortIO::write(ATA_DRIVE_HEAD, 0x40_u8 | (slavebit << 4));
@@ -143,8 +242,8 @@ pub fn ata_read_dma_ext(disk_request: DiskRequest) {
         PortIO::write(ATA_LBA_MID, (lba >> 32) as u8);
         PortIO::write(ATA_LBA_HIGH, (lba >> 40) as u8);
 
-        PortIO::write(ATA_SECCOUNT, sector_count as u8);
-        PortIO::write(ATA_LBA_LOW, lba as u8);
+        PortIO::write(ATA_SECCOUNT, *sector_count as u8);
+        PortIO::write(ATA_LBA_LOW, *lba as u8);
         PortIO::write(ATA_LBA_MID, (lba >> 8) as u8);
         PortIO::write(ATA_LBA_HIGH, (lba >> 16) as u8);
 
@@ -154,16 +253,6 @@ pub fn ata_read_dma_ext(disk_request: DiskRequest) {
     }
 }
 pub fn test_dma_shit(header: &PciConfigHeader, bus: u8, slot: u8, f: u8) {
-    let cmd = pci_config_read_word(bus, slot, f, 0x04);
-    pci_config_write_word(bus, slot, f, 0x04, (cmd & 0xFFFF) | 0x4);
-
-    without_interrupts(|| {
-        PRDT.lock()
-            .as_mut()
-            .expect("PRDT not initialized, call init_prdt() first")
-            .allocate(512);
-    });
-
     // let frame = BITMAP_MEMORY_MANAGER.lock().allocate().unwrap();
     // let frame2 = BITMAP_MEMORY_MANAGER.lock().allocate().unwrap();
 
@@ -188,39 +277,6 @@ pub fn test_dma_shit(header: &PciConfigHeader, bus: u8, slot: u8, f: u8) {
     //         flags: 0x8000,
     //     }
     // }
-
-    // mask it since
-    // bar can be of two types, I/O or Memory BAR, which is recognized by
-    // last bits
-    let reg = (header.bar4 & 0xFFFC) as u16;
-    let mut prdt_phys: u32 = 0;
-    without_interrupts(|| {
-        let guard = PRDT.lock();
-        prdt_phys = guard
-            .as_ref()
-            .expect("PRDT not initialized, call init_prdt() first")
-            .frame_addr;
-    });
-    unsafe {
-        // 2. Prepare a PRDT in system memory
-        port::PortIO::write(reg + 0x4, prdt_phys);
-
-        // 3. Set the direction of the data transfer by setting the Read/Write bit in the Bus Master Command Register.
-        port::PortIO::write(reg, ATACommand::RW.bits());
-
-        // 4. Clear the Error and Interrupt bit in the Bus Master Status Register.
-        port::PortIO::write(reg + 0x2, (ATAStatus::OTHER_IRQ | ATAStatus::ERROR).bits());
-
-        ata_read_dma_ext(DiskRequest {
-            slave: false,
-            lba: 0,
-            sector_count: 1,
-        });
-
-        port::PortIO::write(reg, (ATACommand::RW | ATACommand::START).bits());
-    }
-    serial_println!("Reg: {:x} {}", header.bar4, reg);
-    serial_println!("Reg: {} {}", header.interrupt_line, reg);
 }
 
 #[repr(C)]
@@ -354,6 +410,13 @@ fn check_function(bus: u8, device: u8, f: u8) {
 
     if header.class_code == 0x1 {
         println!("ATA device : {:?}", header);
-        test_dma_shit(&header, bus, device, f);
+        let cmd = pci_config_read_word(bus, device, f, 0x04);
+        pci_config_write_word(bus, device, f, 0x04, (cmd & 0xFFFF) | 0x4);
+
+        without_interrupts(|| {
+            println!("initialized disk manager");
+            *DISK_MANAGER.lock() = Some(DiskManager::new(header));
+        });
+        // test_dma_shit(&header, bus, device, f);
     }
 }

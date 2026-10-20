@@ -1,6 +1,6 @@
 use crate::keyboard::KEYBOARD;
 use crate::page::PHYS_MEM_OFFSET;
-use crate::pci::PRDT;
+use crate::pci::DISK_MANAGER;
 use crate::pic::PIC;
 use crate::registers::{cr2, rflag};
 use crate::userspace::TASK_QUEUE;
@@ -146,11 +146,16 @@ extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
 
 extern "x86-interrupt" fn ata_handler(stack_frame: InterruptStackFrame) {
     println!("Breakpoint \n{:#?}", stack_frame);
-    let mut addr = 0;
-    without_interrupts(|| {
-        let guard = PRDT.lock();
-        addr = guard.as_ref().expect("PRDT not initialized").prds[0].phy_addr;
-    });
+    let mut guard = DISK_MANAGER.lock();
+
+    let disk_manager = guard.as_mut().unwrap();
+
+    let addr = disk_manager.prdt.prds[0].phy_addr;
+
+    let disk_request = disk_manager.consume().unwrap();
+
+    println!("Disk request : {:?}", disk_request);
+
     let str = unsafe {
         core::slice::from_raw_parts(
             (addr as u64 + PHYS_MEM_OFFSET.get_unchecked()) as *const u8,
@@ -169,6 +174,10 @@ extern "x86-interrupt" fn ata_handler(stack_frame: InterruptStackFrame) {
                 .collect::<String>()
         )
     });
+
+    disk_manager.reset();
+    PIC.lock().pic_send_eoi(0x20);
+    let _ = disk_manager.start_dma();
 }
 
 #[unsafe(naked)]

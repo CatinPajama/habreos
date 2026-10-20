@@ -1,6 +1,7 @@
 #![no_std]
 #![cfg_attr(test, no_main)]
 #![feature(custom_test_frameworks)]
+#![feature(linked_list_retain)]
 #![feature(naked_functions_rustic_abi)]
 #![feature(abi_x86_interrupt)]
 #![test_runner(crate::test_runner)]
