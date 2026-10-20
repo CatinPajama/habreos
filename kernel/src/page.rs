@@ -1,5 +1,6 @@
 use bitvec::{order::Lsb0, slice::BitSlice};
 use core::{
+    arch::asm,
     fmt,
     marker::PhantomData,
     ops::{Add, DerefMut, Index, IndexMut},
@@ -192,7 +193,7 @@ impl fmt::LowerHex for VirtAddr {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhysAddr(pub u64);
 
 impl PhysAddr {
@@ -506,6 +507,7 @@ impl FrameAllocator for BitmapMemoryManager {
 pub struct MappedPage {
     frame: PhysFrame,
     page: Page,
+    page_table: PhysFrame,
 }
 
 impl MappedPage {
@@ -515,7 +517,14 @@ impl MappedPage {
         let page: Page<PageSize4KB> = Page::new(virt_addr);
         page.map_page(t4, frame, guard.deref_mut(), flags).unwrap();
 
-        Self { frame, page }
+        let t4_phy =
+            translate_virt_addr_to_phys(VirtAddr(t4 as *const PageTable as u64), t4).unwrap();
+
+        Self {
+            frame,
+            page,
+            page_table: PhysFrame::new(t4_phy),
+        }
     }
 
     pub fn leak(self) {
@@ -523,10 +532,24 @@ impl MappedPage {
     }
 }
 
+pub fn flush_page(addr: u64) {
+    unsafe {
+        asm!("invlpg [{}]", in(reg) addr, options(nostack, preserves_flags));
+    }
+}
+
 impl Drop for MappedPage {
     fn drop(&mut self) {
+        let its_page_table = PageTable::from_phys_addr(self.page_table.start_address);
+        self.page.unmap(its_page_table).unwrap();
+
+        let (curr_page_table, _) = cr3::read();
+
+        if curr_page_table == self.page_table.start_address {
+            flush_page(self.page.addr.0);
+        }
+
         BITMAP_MEMORY_MANAGER.lock().deallocate(&self.frame);
-        self.page.unmap(active_level_4_table()).unwrap();
     }
 }
 

@@ -411,10 +411,15 @@ impl Scheduler {
     }
 
     pub fn clear_zombies(&mut self) {
-        while let Some(pid) = self.zombies.pop_front() {
-            println!("removing pids {}", pid.0);
-            self.tasks.remove(&pid);
-        }
+        self.zombies.retain(|pid| {
+            if *pid != self.current {
+                println!("removing pid {}", pid.0);
+                self.tasks.remove(pid);
+                false
+            } else {
+                true
+            }
+        });
     }
 }
 
@@ -461,7 +466,7 @@ pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_b
     {
         let mut guard = BITMAP_MEMORY_MANAGER.lock();
 
-        for i in 0..4 {
+        for i in 0..2 {
             let page = Page::<PageSize4KB>::new(VirtAddr(code_virt_base + i * 0x1000));
             page.map_page(
                 t4,
@@ -630,6 +635,6 @@ pub fn userspace_bounce() -> ! {
 
 pub fn start_userspace() {
     spawn_userspace_task(userspace_bounce as *const () as u64, 0x400000, 0x800000);
-    spawn_userspace_task(userspace_countdown as *const () as u64, 0x402000, 0x801000);
-    spawn_userspace_task(userspace_fib as *const () as u64, 0x404000, 0x802000);
+    spawn_userspace_task(userspace_countdown as *const () as u64, 0x400000, 0x800000);
+    spawn_userspace_task(userspace_fib as *const () as u64, 0x400000, 0x800000);
 }
