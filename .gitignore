@@ -2,3 +2,5 @@
 /edk2-ovmf
 *.iso
 *.hdd
+/ext2-*.img
+/ext2_root/
