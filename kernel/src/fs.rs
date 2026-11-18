@@ -1,0 +1,210 @@
+use core::ffi::CStr;
+
+use alloc::{borrow::ToOwned, boxed::Box, string::String};
+
+use crate::println;
+
+#[repr(C)]
+#[derive(Debug, Clone)]
+pub struct MajorVersion {
+    pub base_super_block: BaseSuperBlock,
+
+    first_non_reserved_inode: u32,
+    inode_size: u16,
+    block_group: u16,
+    optional_features: u32,
+    required_features: u32,
+    features_else_rdonly: u32,
+    fs_id: [u8; 16],
+    volume_name: [u8; 16],
+
+    /// ????
+    path_volume: [u8; 64],
+
+    compression_algorithm: u32,
+    preallocte_blocks_for_files: u8,
+    preallocte_blocks_for_dir: u8,
+
+    _unused: u16,
+
+    journal_id: [u8; 16],
+
+    journal_inode: u32,
+    journal_device: u32,
+    head_of_orphan_inode_list: u32,
+
+    _remaining_unused: [u8; 788],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone)]
+pub struct BaseSuperBlock {
+    inode_cnt: u32,
+    block_cnt: u32,
+    reserved: u32,
+    unallocted_block_cnt: u32,
+    unallocted_inode_cnt: u32,
+    superblock_block: u32,
+    shift_cnt_for_block_size: u32,
+    shift_cnt_for_fragment_size: u32,
+    block_cnt_per_block_group: u32,
+    fragment_cnt_per_block_group: u32,
+    inode_cnt_per_block_group: u32,
+    last_mount_time: u32,
+    last_written_time: u32,
+    mount_cnt: u16,
+    mount_cnt_before_consistency: u16,
+    pub ext2_signature: u16,
+    file_system_state: FileSystemState,
+    error_handling: ErrorHandlingMethod,
+    minor_portion_of_version: u16,
+    time_since_lsat_consistency: u32,
+    forced_consistency_interval: u32,
+    os: u32,
+    major_portion_of_version: u32,
+    user_id: u16,
+    group_id: u16,
+}
+
+#[derive(Debug, Clone)]
+#[repr(u16)]
+enum FileSystemState {
+    Clean = 1,
+    Error = 2,
+}
+
+#[derive(Debug, Clone)]
+#[repr(u16)]
+enum ErrorHandlingMethod {
+    Ignore = 1,
+    RemountAsReadOnly = 2,
+    KernelPanic = 3,
+}
+
+#[repr(C)]
+struct Inode {
+    type_and_permission: InodeTypeAndPermissions,
+    user_id: u16,
+    lower_size: u32,
+    last_access_time: u32,
+    creation_time: u32,
+    last_modification_time: u32,
+    deletion_time: u32,
+    group_id: u16,
+    hard_link_count: u16,
+
+    disk_sector_count: u32,
+    flags: u32,
+    os: u32,
+    ptr: InodePtr,
+    generation: u32,
+    extended_attribute_block: u32,
+    upper_size: u32,
+    block_address_of_fragment: u32,
+    os2: [u8; 12],
+}
+
+#[repr(u16)]
+enum InodeTypeAndPermissions {
+    Fifo = 0x1000,
+    CharacterDevice = 0x2000,
+    Directory = 0x4000,
+    BlockDevice = 0x6000,
+    RegularFile = 0x8000,
+    SymbolicLink = 0xA000,
+    UnixSocket = 0xC000,
+}
+
+#[repr(C)]
+struct InodePtr {
+    direct: [u32; 12],
+    singly_indirect: u32,
+    doubly_indirect: u32,
+    triply_indirect: u32,
+}
+#[repr(u8)]
+enum DirectoryEntryType {
+    Unknown = 0,
+    RegularFile = 1,
+    Directory = 2,
+    CharacterDevice = 3,
+    BlockDevice = 4,
+    Fifo = 5,
+    Socket = 6,
+    SoftSymLink = 7,
+}
+
+#[repr(C, packed)]
+struct DirectoryEntryHeader {
+    inode: u32,
+    total_size: u16,
+    name_length_lsb: u8,
+    entry_type: DirectoryEntryType,
+}
+
+struct DirectoryEntry {
+    header: DirectoryEntryHeader,
+    name: String,
+}
+
+struct DirectoryEntryIterator {
+    buf: Box<[u8]>,
+    offset: usize,
+}
+
+impl Iterator for DirectoryEntryIterator {
+    type Item = DirectoryEntry;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.offset >= self.buf.len() {
+            return None;
+        }
+        let directory_header = unsafe {
+            core::ptr::read_unaligned(
+                (self.buf.as_ptr().wrapping_add(self.offset)).cast::<DirectoryEntryHeader>(),
+            )
+        };
+        let name_offset = self.offset + size_of::<DirectoryEntryHeader>();
+        println!(
+            "offset {} {}",
+            self.offset, directory_header.name_length_lsb
+        );
+        let name_slice =
+            &self.buf[name_offset..(name_offset + directory_header.name_length_lsb as usize)];
+        let name = str::from_utf8(name_slice).unwrap().to_owned();
+
+        self.offset += directory_header.total_size as usize;
+        Some(DirectoryEntry {
+            header: directory_header,
+            name,
+        })
+    }
+}
+
+pub fn test_iterator() {
+    let head: Box<[u8]> = Box::new([
+        // off 0: inode=2, rec_len=12, name_len=1, type=2, "."
+        0x02, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x01, 0x02, 0x2E, 0x00, 0x00, 0x00,
+        // off 12: inode=2, rec_len=12, name_len=2, type=2, ".."
+        0x02, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x02, 0x02, 0x2E, 0x2E, 0x00, 0x00,
+        // off 24: inode=12, rec_len=20, name_len=9, type=1, "hello.txt"
+        0x0C, 0x00, 0x00, 0x00, 0x14, 0x00, 0x09, 0x01, 0x68, 0x65, 0x6C, 0x6C, 0x6F, 0x2E, 0x74,
+        0x78, 0x74, 0x00, 0x00, 0x00,
+        // off 44: DELETED inode=0, rec_len=12, name_len=3, type=0, "old"
+        0x00, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x03, 0x00, 0x6F, 0x6C, 0x64, 0x00,
+        // off 56: inode=13, rec_len=16, name_len=6, type=2, "subdir"
+        0x0D, 0x00, 0x00, 0x00, 0x10, 0x00, 0x06, 0x02, 0x73, 0x75, 0x62, 0x64, 0x69, 0x72, 0x00,
+        0x00,
+        // off 72: inode=14, rec_len=952 (to end of block), name_len=9, type=1, "last_file"
+        0x0E, 0x00, 0x00, 0x00, 0xB8, 0x03, 0x09, 0x01, 0x6C, 0x61, 0x73, 0x74, 0x5F, 0x66, 0x69,
+        0x6C, 0x65, 0x00, 0x00, 0x00,
+    ]);
+    //
+    let mut iter = DirectoryEntryIterator {
+        buf: head,
+        offset: 0,
+    };
+
+    for entry in iter {
+        println!("{}", entry.name);
+    }
+}
