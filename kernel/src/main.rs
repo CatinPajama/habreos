@@ -8,6 +8,7 @@ extern crate alloc;
 use core::ops::DerefMut;
 use core::panic::PanicInfo;
 use habre::allocator::{ALLOCATOR, init_heap};
+use habre::fs::test_iterator;
 use habre::interrupt::without_interrupts;
 use habre::page::{BITMAP_MEMORY_MANAGER, PHYS_MEM_OFFSET, fresh_page_table_copy};
 use habre::pci::{DISK_MANAGER, DiskRequest, check_all_buses, init_prdt};
@@ -20,7 +21,11 @@ use habre::{interrupt, println};
 use habre::test_runner;
 
 use limine::BaseRevision;
-use limine::request::MemoryMapRequest;
+use limine::request::{ExecutableCmdlineRequest, MemoryMapRequest};
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static CMD: ExecutableCmdlineRequest = ExecutableCmdlineRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests")]
@@ -60,14 +65,17 @@ unsafe extern "C" fn kmain() -> ! {
         .get_response()
         .expect("no memory map from limine");
     println!("Welcome to habre");
-    #[cfg(test)]
-    test_main();
 
     let hhdm = HHDM_REQUEST.get_response().expect("no HHDM response");
 
     PHYS_MEM_OFFSET.call_once(|| hhdm.offset());
 
     BITMAP_MEMORY_MANAGER.lock().init(memory_map);
+
+    println!(
+        "{}",
+        CMD.get_response().unwrap().cmdline().to_str().unwrap()
+    );
 
     let custom_page_table_frame = fresh_page_table_copy();
 
@@ -83,17 +91,9 @@ unsafe extern "C" fn kmain() -> ! {
     // init_prdt();
     check_all_buses();
 
-    DISK_MANAGER
-        .lock()
-        .as_mut()
-        .unwrap()
-        .enqueue(DiskRequest {
-            lba: 0,
-            sector_count: 1,
-            slave: false,
-            pid: Pid(0),
-        })
-        .unwrap();
+    test_iterator();
+    // #[cfg(test)]
+    // test_main();
 
     DISK_MANAGER
         .lock()
@@ -101,23 +101,12 @@ unsafe extern "C" fn kmain() -> ! {
         .unwrap()
         .enqueue(DiskRequest {
             lba: 0,
-            sector_count: 1,
+            sector_count: 2,
             slave: false,
             pid: Pid(0),
         })
         .unwrap();
-    //
-    // DISK_MANAGER
-    //     .lock()
-    //     .as_mut()
-    //     .unwrap()
-    //     .enqueue(DiskRequest {
-    //         lba: 0,
-    //         sector_count: 1,
-    //         slave: false,
-    //         pid: Pid(0),
-    //     })
-    //     .unwrap();
+
     start_userspace();
     interrupt::enable();
     halt();

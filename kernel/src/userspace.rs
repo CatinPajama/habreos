@@ -109,6 +109,7 @@ unsafe fn handle_syscall() {
 pub enum SyscallNumber {
     Println = 1,
     Exit = 2,
+    Read = 3,
 }
 
 #[unsafe(no_mangle)]
@@ -127,12 +128,8 @@ extern "C" fn syscall_inner(
         println!("{}", unsafe { str::from_utf8_unchecked(slice) });
     } else if syscall == SyscallNumber::Exit as u64 {
         interrupt::without_interrupts(|| TASK_QUEUE.lock().exit_current());
-    } else {
-        println!(
-            "{} {arg1} {arg2} {arg3} interrupt:{}",
-            syscall,
-            interrupt::are_interrupts_enabled()
-        );
+    } else if syscall == SyscallNumber::Read as u64 {
+        interrupt::without_interrupts(|| TASK_QUEUE.lock().mark_idle());
     }
 }
 
@@ -317,6 +314,7 @@ pub struct Scheduler {
     tasks: BTreeMap<Pid, Task>,
     zombies: LinkedList<Pid>,
     ready: VecDeque<Pid>,
+    idle: LinkedList<Pid>, // could've used better DS but who cares
     current: Pid,
 }
 pub static TASK_QUEUE: Mutex<Scheduler> = Mutex::new(Scheduler::new());
@@ -377,6 +375,7 @@ impl Scheduler {
             tasks: BTreeMap::new(),
             ready: VecDeque::new(),
             zombies: LinkedList::new(),
+            idle: LinkedList::new(),
         }
     }
     pub fn add_task(&mut self, task: Task) {
@@ -408,6 +407,12 @@ impl Scheduler {
         let pid = self.current;
         self.ready.retain(|p| *p != pid);
         self.zombies.push_back(pid);
+    }
+
+    pub fn mark_idle(&mut self) {
+        let pid = self.current;
+        self.ready.retain(|p| *p != pid);
+        self.idle.push_back(pid);
     }
 
     pub fn clear_zombies(&mut self) {
@@ -633,8 +638,55 @@ pub fn userspace_bounce() -> ! {
     }
 }
 
+pub fn userspace_read() -> ! {
+    unsafe {
+        asm!(
+            "
+                mov rax, 3          # syscall 3 = read
+                syscall
+
+                mov rax, 2          # syscall 2 = exit
+                xor rdi, rdi        # exit code 0
+                syscall
+
+            2:  jmp 2b
+            ",
+            options(noreturn)
+        );
+    }
+}
+pub fn userspace_reading_test() -> ! {
+    unsafe {
+        asm!(
+            "
+            2:
+                # 1. Println syscall (rax = 1)
+                mov rax, 1
+                lea rdi, [rip + 5f]
+                mov rsi, 15        # Length of 'im reading file'
+                syscall
+
+                # 2. Read syscall (rax = 3) -> marks task idle & yields
+                mov rax, 3
+                syscall
+
+                # If ever rescheduled, loop back
+                jmp 2b
+
+            5:  .ascii \"im reading file\"
+            ",
+            options(noreturn)
+        );
+    }
+}
+
 pub fn start_userspace() {
     spawn_userspace_task(userspace_bounce as *const () as u64, 0x400000, 0x800000);
     spawn_userspace_task(userspace_countdown as *const () as u64, 0x400000, 0x800000);
     spawn_userspace_task(userspace_fib as *const () as u64, 0x400000, 0x800000);
+    spawn_userspace_task(
+        userspace_reading_test as *const () as u64,
+        0x400000,
+        0x800000,
+    );
 }

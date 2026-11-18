@@ -3,10 +3,10 @@ use crate::page::PHYS_MEM_OFFSET;
 use crate::pci::DISK_MANAGER;
 use crate::pic::PIC;
 use crate::registers::{cr2, rflag};
-use crate::userspace::TASK_QUEUE;
+use crate::userspace::{Pid, TASK_QUEUE};
 use core::arch::{asm, naked_asm};
 
-use crate::{halt, println};
+use crate::{halt, println, serial_println};
 use alloc::string::String;
 use lazy_static::lazy_static;
 
@@ -64,6 +64,7 @@ enum InterruptVectorNumber {
     Keyboard = 0x21,
     PageFault = 0xE,
     AtaDma = 0x2E,
+    AtaDma2 = 0x2F,
 }
 impl Idt {
     fn new() -> Self {
@@ -98,6 +99,11 @@ impl Idt {
         idt.add(
             InterruptVectorNumber::AtaDma,
             ata_handler as *const () as u64,
+            0x8E00,
+        );
+        idt.add(
+            InterruptVectorNumber::AtaDma2,
+            ata_handler_2 as *const () as u64,
             0x8E00,
         );
         idt
@@ -144,6 +150,10 @@ extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
     println!("Breakpoint \n{:#?}", stack_frame);
 }
 
+extern "x86-interrupt" fn ata_handler_2(stack_frame: InterruptStackFrame) {
+    serial_println!("LOOOL");
+}
+
 extern "x86-interrupt" fn ata_handler(stack_frame: InterruptStackFrame) {
     println!("Breakpoint \n{:#?}", stack_frame);
     let mut guard = DISK_MANAGER.lock();
@@ -153,6 +163,11 @@ extern "x86-interrupt" fn ata_handler(stack_frame: InterruptStackFrame) {
     let addr = disk_manager.prdt.prds[0].phy_addr;
 
     let disk_request = disk_manager.consume().unwrap();
+
+    println!("hitDMA");
+    if disk_request.pid == Pid(0) {
+        disk_manager.update_superblock(addr);
+    }
 
     println!("Disk request : {:?}", disk_request);
 

@@ -5,6 +5,7 @@ use lazy_static::lazy_static;
 use spin::Mutex;
 
 use crate::{
+    fs::MajorVersion,
     interrupt::without_interrupts,
     page::{BITMAP_MEMORY_MANAGER, FrameAllocator as _, PHYS_MEM_OFFSET},
     port, println, serial_println,
@@ -20,9 +21,7 @@ pub struct DiskManager<const N: usize> {
     current_request: Option<DiskRequest>,
     queue: VecDeque<DiskRequest>,
     header: PciConfigHeader,
-    // bus: u8,
-    // slot: u8,
-    // f: u8,
+    superblock: Option<MajorVersion>,
 }
 
 impl<const N: usize> DiskManager<N> {
@@ -32,7 +31,21 @@ impl<const N: usize> DiskManager<N> {
             header,
             queue: VecDeque::new(),
             current_request: None,
+            superblock: None,
         }
+    }
+    pub fn update_superblock(&mut self, phy_addr: u32) {
+        let ptr = (phy_addr as u64 + PHYS_MEM_OFFSET.get().unwrap()) as *const MajorVersion;
+        self.superblock = Some(unsafe { (*ptr).clone() });
+
+        serial_println!(
+            "{:?}",
+            self.superblock
+                .as_ref()
+                .unwrap()
+                .base_super_block
+                .ext2_signature
+        );
     }
 }
 
@@ -80,7 +93,8 @@ impl<const N: usize> DiskManager<N> {
             return Ok(());
         }
         println!("Started DMA");
-        self.prdt.allocate(512);
+        self.prdt
+            .allocate(self.current_request.as_ref().unwrap().sector_count as usize * 512);
         // mask it since
         // bar can be of two types, I/O or Memory BAR, which is recognized by
         // last bits
