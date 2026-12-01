@@ -1,3 +1,5 @@
+use core::ops::{Deref, DerefMut};
+
 use alloc::{collections::VecDeque, vec::Vec};
 use bitflags::bitflags;
 use bitpiece::{B3, B5, B7, bitpiece};
@@ -7,17 +9,17 @@ use spin::Mutex;
 use crate::{
     fs::MajorVersion,
     interrupt::without_interrupts,
-    page::{BITMAP_MEMORY_MANAGER, FrameAllocator as _, PHYS_MEM_OFFSET},
+    page::{BITMAP_MEMORY_MANAGER, FrameAllocator as _, PHYS_MEM_OFFSET, PageSize4KB, PhysFrame},
     port, println, serial_println,
     userspace::Pid,
 };
 
+use crate::page::{PhysAddr, VirtAddr};
 use port::PortIO;
 
 const PRDT_LIMIT: usize = 8;
 
 pub struct DiskManager<const N: usize> {
-    pub prdt: &'static mut Prdt,
     current_request: Option<DiskRequest>,
     queue: VecDeque<DiskRequest>,
     header: PciConfigHeader,
@@ -27,7 +29,6 @@ pub struct DiskManager<const N: usize> {
 impl<const N: usize> DiskManager<N> {
     fn new(header: PciConfigHeader) -> Self {
         Self {
-            prdt: init_prdt(),
             header,
             queue: VecDeque::new(),
             current_request: None,
@@ -93,13 +94,22 @@ impl<const N: usize> DiskManager<N> {
             return Ok(());
         }
         println!("Started DMA");
-        self.prdt
-            .allocate(self.current_request.as_ref().unwrap().sector_count as usize * 512);
+
+        let prdt_phys: u32 = self
+            .current_request
+            .as_mut()
+            .unwrap()
+            .kernel_buffer
+            .prdt
+            .phy_addr
+            .0 as u32;
+        // self.prdt
+        // .allocate(self.current_request.as_ref().unwrap().sector_count as usize * 512);
         // mask it since
         // bar can be of two types, I/O or Memory BAR, which is recognized by
         // last bits
         let reg = (self.header.bar4 & 0xFFFC) as u16;
-        let prdt_phys: u32 = self.prdt.frame_addr;
+        // let prdt_phys: u32 = self.prdt.frame_addr;
 
         unsafe {
             // 2. Prepare a PRDT in system memory
@@ -123,12 +133,75 @@ impl<const N: usize> DiskManager<N> {
         Ok(())
     }
 }
-#[derive(Debug, Clone)]
 pub struct DiskRequest {
     pub lba: usize,
     pub sector_count: u16,
     pub slave: bool,
     pub pid: Pid,
+    pub kernel_buffer: KernelBuffer,
+}
+
+// this is for continously mapped regions
+pub struct KernelBuffer {
+    prdt: PhysMut<[Prd; PRDT_LIMIT]>,
+    len: usize,
+}
+
+impl Deref for KernelBuffer {
+    type Target = [u8];
+    fn deref(&self) -> &Self::Target {
+        let ptr = PhysAddr(self.prdt.inner[0].phy_addr as u64).as_ptr();
+        unsafe { core::slice::from_raw_parts(ptr, self.len) }
+    }
+}
+impl DerefMut for KernelBuffer {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        let ptr = PhysAddr(self.prdt.inner[0].phy_addr as u64).as_mut_ptr();
+        unsafe { core::slice::from_raw_parts_mut(ptr, self.len) }
+    }
+}
+
+impl KernelBuffer {
+    pub fn new(len: usize) -> Self {
+        let frame_count = len.div_ceil(4096);
+        let prd_start_frame = BITMAP_MEMORY_MANAGER
+            .lock()
+            .allocate_continuous_region(frame_count)
+            .unwrap();
+
+        let prdt_frame = BITMAP_MEMORY_MANAGER.lock().allocate().unwrap();
+        let prds = core::array::from_fn(|i| {
+            if i < frame_count {
+                Prd {
+                    phy_addr: (prd_start_frame.start_address.0 as usize + i * 4096) as u32,
+                    byte_count: (len - i * 4096).min(4096) as u16,
+                    flags: if i == frame_count - 1 { 1 << 15 } else { 0 }, // EOT
+                }
+            } else {
+                Prd {
+                    phy_addr: 0,
+                    byte_count: 0,
+                    flags: 0,
+                }
+            }
+        });
+
+        Self {
+            prdt: unsafe { PhysMut::new(prds, prdt_frame.start_address) },
+            len,
+        }
+    }
+}
+
+impl Drop for KernelBuffer {
+    fn drop(&mut self) {
+        let mut guard = BITMAP_MEMORY_MANAGER.lock();
+        guard.deallocate(&PhysFrame::<PageSize4KB>::new(self.prdt.phy_addr));
+        guard.deallocate_continuos_region(
+            PhysFrame::new(PhysAddr(self.prdt.inner[0].phy_addr as u64 / 4096)),
+            self.len,
+        );
+    }
 }
 
 #[repr(C, align(32))]
@@ -144,6 +217,23 @@ pub struct Prdt {
 
 lazy_static! {
     pub static ref DISK_MANAGER: Mutex<Option<DiskManager<8>>> = Mutex::new(None);
+}
+#[repr(C)]
+struct PhysMut<T: 'static> {
+    inner: &'static mut T,
+    phy_addr: PhysAddr,
+}
+
+impl<T> PhysMut<T> {
+    unsafe fn new(data: T, phy_addr: PhysAddr) -> Self {
+        unsafe {
+            core::ptr::write(phy_addr.as_mut_ptr(), data);
+        }
+        Self {
+            inner: unsafe { phy_addr.as_mut() },
+            phy_addr,
+        }
+    }
 }
 
 pub fn init_prdt() -> &'static mut Prdt {
@@ -244,6 +334,7 @@ pub fn ata_read_dma_ext(disk_request: &DiskRequest) {
         sector_count,
         lba,
         pid: _,
+        kernel_buffer: _,
     } = disk_request;
 
     let slavebit: u8 = if *slave { 1 } else { 0 };

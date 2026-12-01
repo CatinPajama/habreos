@@ -11,7 +11,7 @@ use habre::allocator::{ALLOCATOR, init_heap};
 use habre::fs::test_iterator;
 use habre::interrupt::without_interrupts;
 use habre::page::{BITMAP_MEMORY_MANAGER, PHYS_MEM_OFFSET, fresh_page_table_copy};
-use habre::pci::{DISK_MANAGER, DiskRequest, check_all_buses, init_prdt};
+use habre::pci::{DISK_MANAGER, DiskRequest, KernelBuffer, check_all_buses, init_prdt};
 use habre::registers::cr3;
 use habre::userspace::{Pid, init_syscalls, start_userspace};
 use habre::{halt, init};
@@ -101,9 +101,10 @@ unsafe extern "C" fn kmain() -> ! {
         .unwrap()
         .enqueue(DiskRequest {
             lba: 0,
-            sector_count: 2,
+            sector_count: 1,
             slave: false,
             pid: Pid(0),
+            kernel_buffer: KernelBuffer::new(1 * 512),
         })
         .unwrap();
 

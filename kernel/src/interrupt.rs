@@ -160,23 +160,18 @@ extern "x86-interrupt" fn ata_handler(stack_frame: InterruptStackFrame) {
 
     let disk_manager = guard.as_mut().unwrap();
 
-    let addr = disk_manager.prdt.prds[0].phy_addr;
-
     let disk_request = disk_manager.consume().unwrap();
+
+    let addr = disk_request.kernel_buffer.as_ptr();
 
     println!("hitDMA");
     if disk_request.pid == Pid(0) {
-        disk_manager.update_superblock(addr);
+        disk_manager.update_superblock(addr as u32);
     }
 
-    println!("Disk request : {:?}", disk_request);
+    // println!("Disk request : {:?}", disk_request);
 
-    let str = unsafe {
-        core::slice::from_raw_parts(
-            (addr as u64 + PHYS_MEM_OFFSET.get_unchecked()) as *const u8,
-            50,
-        )
-    };
+    let str = unsafe { core::slice::from_raw_parts(addr, 50) };
     str.chunks(16).for_each(|c| {
         println!(
             "{}",

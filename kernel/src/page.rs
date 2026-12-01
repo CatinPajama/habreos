@@ -203,6 +203,19 @@ impl PhysAddr {
             .expect("Physical Memory Offset has not been set");
         VirtAddr(self.0 + phy_mem_offset)
     }
+    pub unsafe fn as_ref<T>(self) -> &'static T {
+        unsafe { self.translate().as_ref() }
+    }
+    pub unsafe fn as_mut<T>(self) -> &'static mut T {
+        unsafe { self.translate().as_mut() }
+    }
+
+    pub fn as_ptr<T>(self) -> *const T {
+        self.translate().as_ptr()
+    }
+    pub fn as_mut_ptr<T>(self) -> *mut T {
+        self.translate().as_mut_ptr()
+    }
 }
 
 impl fmt::LowerHex for PhysAddr {
@@ -478,6 +491,31 @@ pub struct BitmapMemoryManager {
 lazy_static! {
     pub static ref BITMAP_MEMORY_MANAGER: Mutex<BitmapMemoryManager> =
         Mutex::new(BitmapMemoryManager::new());
+}
+
+impl BitmapMemoryManager {
+    pub fn allocate_continuous_region(&mut self, frame_count: usize) -> Option<PhysFrame> {
+        if let Some(ref mut inner) = self.inner {
+            let start = inner.windows(3).position(|w| w.all());
+            if let Some(index) = start {
+                inner.set(index, false);
+                inner[index..index + frame_count].fill(false);
+                Some(PhysFrame::new(PhysAddr(index as u64 * 4096)))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    }
+    pub fn deallocate_continuos_region(&mut self, start_frame: PhysFrame, frame_count: usize) {
+        let index = start_frame.start_address.0 as usize / 4096;
+        if let Some(ref mut inner) = self.inner {
+            inner[index..index + frame_count].fill(true);
+        } else {
+            panic!("Bitmap not initialized");
+        }
+    }
 }
 
 impl FrameAllocator for BitmapMemoryManager {

@@ -12,7 +12,7 @@ use spin::Mutex;
 
 use crate::{
     gdt::update_rsp0,
-    interrupt,
+    halt, interrupt,
     page::{
         BITMAP_MEMORY_MANAGER, MappedPage, PHYS_MEM_OFFSET, Page, PageSize4KB, PageTable,
         PageTableEntryFlags, PhysAddr, PhysFrame, VirtAddr, fresh_page_table_copy,
