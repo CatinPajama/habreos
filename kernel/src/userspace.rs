@@ -18,6 +18,7 @@ use crate::{
         PageTableEntryFlags, PhysAddr, PhysFrame, VirtAddr, fresh_page_table_copy,
         translate_virt_addr_to_phys,
     },
+    pci::{DISK_MANAGER, DiskRequest, KernelBuffer},
     println,
     registers::cr3::{self, Cr3Flags},
 };
@@ -128,8 +129,30 @@ extern "C" fn syscall_inner(
         println!("{}", unsafe { str::from_utf8_unchecked(slice) });
     } else if syscall == SyscallNumber::Exit as u64 {
         interrupt::without_interrupts(|| TASK_QUEUE.lock().exit_current());
+        halt();
     } else if syscall == SyscallNumber::Read as u64 {
-        interrupt::without_interrupts(|| TASK_QUEUE.lock().mark_idle());
+        let pid = interrupt::without_interrupts(|| {
+            let pid = TASK_QUEUE.lock().current;
+            DISK_MANAGER
+                .lock()
+                .as_mut()
+                .unwrap()
+                .enqueue(DiskRequest {
+                    lba: 0,
+                    sector_count: 2,
+                    slave: false,
+                    pid,
+                    kernel_buffer: KernelBuffer::new(2 * 512),
+                })
+                .unwrap();
+
+            TASK_QUEUE.lock().mark_idle();
+            pid
+        });
+
+        unsafe {
+            asm!("hlt");
+        }
     }
 }
 
@@ -386,6 +409,19 @@ impl Scheduler {
     pub fn save_context(&mut self, rsp: u64) {
         self.tasks.entry(self.current).and_modify(|f| f.krsp = rsp);
     }
+
+    pub fn wake(&mut self, pid: Pid) {
+        let was_idle = self.is_idle(pid);
+        self.idle.retain(|p| *p != pid);
+        if was_idle && !self.ready.iter().any(|p| *p == pid) {
+            self.ready.push_back(pid);
+        }
+    }
+
+    pub fn is_idle(&self, pid: Pid) -> bool {
+        self.idle.iter().any(|p| *p == pid)
+    }
+
     pub fn run_next(&mut self) -> Option<u64> {
         let pid = self.ready.pop_front()?;
         self.ready.push_back(pid);
@@ -471,7 +507,7 @@ pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_b
     {
         let mut guard = BITMAP_MEMORY_MANAGER.lock();
 
-        for i in 0..2 {
+        for i in 0..4 {
             let page = Page::<PageSize4KB>::new(VirtAddr(code_virt_base + i * 0x1000));
             page.map_page(
                 t4,

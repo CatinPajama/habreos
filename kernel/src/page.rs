@@ -495,15 +495,13 @@ lazy_static! {
 
 impl BitmapMemoryManager {
     pub fn allocate_continuous_region(&mut self, frame_count: usize) -> Option<PhysFrame> {
+        if frame_count == 0 {
+            return None;
+        }
         if let Some(ref mut inner) = self.inner {
-            let start = inner.windows(3).position(|w| w.all());
-            if let Some(index) = start {
-                inner.set(index, false);
-                inner[index..index + frame_count].fill(false);
-                Some(PhysFrame::new(PhysAddr(index as u64 * 4096)))
-            } else {
-                None
-            }
+            let start = inner.windows(frame_count).position(|w| w.all())?;
+            inner[start..start + frame_count].fill(false);
+            Some(PhysFrame::new(PhysAddr(start as u64 * 4096)))
         } else {
             None
         }

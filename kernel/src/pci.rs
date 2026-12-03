@@ -93,7 +93,6 @@ impl<const N: usize> DiskManager<N> {
         if self.current_request.is_none() {
             return Ok(());
         }
-        println!("Started DMA");
 
         let prdt_phys: u32 = self
             .current_request
@@ -198,8 +197,8 @@ impl Drop for KernelBuffer {
         let mut guard = BITMAP_MEMORY_MANAGER.lock();
         guard.deallocate(&PhysFrame::<PageSize4KB>::new(self.prdt.phy_addr));
         guard.deallocate_continuos_region(
-            PhysFrame::new(PhysAddr(self.prdt.inner[0].phy_addr as u64 / 4096)),
-            self.len,
+            PhysFrame::new(PhysAddr(self.prdt.inner[0].phy_addr as u64)),
+            self.len.div_ceil(4096),
         );
     }
 }

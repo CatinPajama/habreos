@@ -22,15 +22,16 @@ pub fn are_interrupts_enabled() -> bool {
         .contains(rflag::RflagFlags::InterruptEnableFlag)
 }
 
-pub fn without_interrupts<F: FnOnce()>(f: F) {
+pub fn without_interrupts<F: FnOnce() -> R, R>(f: F) -> R {
     let interrupt_enabled = are_interrupts_enabled();
     if interrupt_enabled {
         unsafe { asm!("cli") }
     }
-    f();
+    let result = f();
     if interrupt_enabled {
         enable();
     }
+    result
 }
 
 #[repr(C)]
@@ -154,8 +155,7 @@ extern "x86-interrupt" fn ata_handler_2(stack_frame: InterruptStackFrame) {
     serial_println!("LOOOL");
 }
 
-extern "x86-interrupt" fn ata_handler(stack_frame: InterruptStackFrame) {
-    println!("Breakpoint \n{:#?}", stack_frame);
+extern "x86-interrupt" fn ata_handler(_stack_frame: InterruptStackFrame) {
     let mut guard = DISK_MANAGER.lock();
 
     let disk_manager = guard.as_mut().unwrap();
@@ -164,7 +164,6 @@ extern "x86-interrupt" fn ata_handler(stack_frame: InterruptStackFrame) {
 
     let addr = disk_request.kernel_buffer.as_ptr();
 
-    println!("hitDMA");
     if disk_request.pid == Pid(0) {
         disk_manager.update_superblock(addr as u32);
     }
@@ -186,8 +185,9 @@ extern "x86-interrupt" fn ata_handler(stack_frame: InterruptStackFrame) {
     });
 
     disk_manager.reset();
-    PIC.lock().pic_send_eoi(0x20);
+    TASK_QUEUE.lock().wake(disk_request.pid);
     let _ = disk_manager.start_dma();
+    PIC.lock().pic_send_eoi(0x20);
 }
 
 #[unsafe(naked)]

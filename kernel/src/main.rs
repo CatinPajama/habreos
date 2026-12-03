@@ -95,19 +95,6 @@ unsafe extern "C" fn kmain() -> ! {
     // #[cfg(test)]
     // test_main();
 
-    DISK_MANAGER
-        .lock()
-        .as_mut()
-        .unwrap()
-        .enqueue(DiskRequest {
-            lba: 0,
-            sector_count: 1,
-            slave: false,
-            pid: Pid(0),
-            kernel_buffer: KernelBuffer::new(1 * 512),
-        })
-        .unwrap();
-
     start_userspace();
     interrupt::enable();
     halt();
