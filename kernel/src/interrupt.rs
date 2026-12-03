@@ -165,7 +165,10 @@ extern "x86-interrupt" fn ata_handler(_stack_frame: InterruptStackFrame) {
     let addr = disk_request.kernel_buffer.as_ptr();
 
     if disk_request.pid == Pid(0) {
-        disk_manager.update_superblock(addr as u32);
+        disk_manager.update_superblock(
+            u32::try_from(disk_request.kernel_buffer.phys_addr().0)
+                .expect("KernelBuffer is not DMA addressable"),
+        );
     }
 
     // println!("Disk request : {:?}", disk_request);

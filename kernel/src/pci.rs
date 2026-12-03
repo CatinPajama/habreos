@@ -14,7 +14,7 @@ use crate::{
     userspace::Pid,
 };
 
-use crate::page::{PhysAddr, VirtAddr};
+use crate::page::PhysAddr;
 use port::PortIO;
 
 const PRDT_LIMIT: usize = 8;
@@ -54,10 +54,16 @@ impl<const N: usize> DiskManager<N> {
 pub enum DiskError {
     #[error("Disk is currently busy")]
     DiskQueueFull,
+
+    #[error("Kernel buffer is too small for the requested transfer")]
+    BufferTooSmall,
 }
 
 impl<const N: usize> DiskManager<N> {
     pub fn enqueue(&mut self, request: DiskRequest) -> Result<(), DiskError> {
+        if request.kernel_buffer.len() < request.sector_count as usize * 512 {
+            return Err(DiskError::BufferTooSmall);
+        }
         if self.queue.len() >= N {
             return Err(DiskError::DiskQueueFull);
         }
@@ -99,16 +105,11 @@ impl<const N: usize> DiskManager<N> {
             .as_mut()
             .unwrap()
             .kernel_buffer
-            .prdt
-            .phy_addr
-            .0 as u32;
-        // self.prdt
-        // .allocate(self.current_request.as_ref().unwrap().sector_count as usize * 512);
+            .prdt_phys();
         // mask it since
         // bar can be of two types, I/O or Memory BAR, which is recognized by
         // last bits
         let reg = (self.header.bar4 & 0xFFFC) as u16;
-        // let prdt_phys: u32 = self.prdt.frame_addr;
 
         unsafe {
             // 2. Prepare a PRDT in system memory
@@ -142,38 +143,64 @@ pub struct DiskRequest {
 
 // this is for continously mapped regions
 pub struct KernelBuffer {
-    prdt: PhysMut<[Prd; PRDT_LIMIT]>,
+    // physical base of the contiguous data region the disk writes into
+    data: PhysAddr,
+    // physical address of the frame holding the PRDT
+    prdt: PhysAddr,
     len: usize,
+    frame_count: usize,
 }
 
 impl Deref for KernelBuffer {
     type Target = [u8];
     fn deref(&self) -> &Self::Target {
-        let ptr = PhysAddr(self.prdt.inner[0].phy_addr as u64).as_ptr();
+        let ptr = self.data.as_ptr::<u8>();
         unsafe { core::slice::from_raw_parts(ptr, self.len) }
     }
 }
 impl DerefMut for KernelBuffer {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        let ptr = PhysAddr(self.prdt.inner[0].phy_addr as u64).as_mut_ptr();
+        let ptr = self.data.as_mut_ptr::<u8>();
         unsafe { core::slice::from_raw_parts_mut(ptr, self.len) }
     }
 }
 
 impl KernelBuffer {
     pub fn new(len: usize) -> Self {
+        assert!(
+            len != 0 && len <= PRDT_LIMIT * 4096,
+            "KernelBuffer length must be in 1..={}",
+            PRDT_LIMIT * 4096
+        );
         let frame_count = len.div_ceil(4096);
-        let prd_start_frame = BITMAP_MEMORY_MANAGER
+        let data_frame = BITMAP_MEMORY_MANAGER
             .lock()
             .allocate_continuous_region(frame_count)
-            .unwrap();
+            .expect("Unable to allocate contiguous region for KernelBuffer");
 
-        let prdt_frame = BITMAP_MEMORY_MANAGER.lock().allocate().unwrap();
-        let prds = core::array::from_fn(|i| {
+        let prdt_frame = BITMAP_MEMORY_MANAGER
+            .lock()
+            .allocate()
+            .expect("Unable to allocate frame for KernelBuffer PRDT");
+
+        let data_end = data_frame.start_address.0 + (frame_count as u64) * 4096;
+        assert!(
+            data_end <= u32::MAX as u64 + 1,
+            "KernelBuffer data region is not DMA addressable (above 4 GiB)"
+        );
+        assert!(
+            prdt_frame.start_address.0 + core::mem::size_of::<[Prd; PRDT_LIMIT]>() as u64
+                <= u32::MAX as u64 + 1,
+            "KernelBuffer PRDT is not DMA addressable (above 4 GiB)"
+        );
+
+        let prds: [Prd; PRDT_LIMIT] = core::array::from_fn(|i| {
             if i < frame_count {
                 Prd {
-                    phy_addr: (prd_start_frame.start_address.0 as usize + i * 4096) as u32,
-                    byte_count: (len - i * 4096).min(4096) as u16,
+                    phy_addr: u32::try_from(data_frame.start_address.0 + (i as u64) * 4096)
+                        .expect("KernelBuffer data region is not DMA addressable"),
+                    byte_count: u16::try_from((len - i * 4096).min(4096))
+                        .expect("KernelBuffer PRD byte count does not fit in u16"),
                     flags: if i == frame_count - 1 { 1 << 15 } else { 0 }, // EOT
                 }
             } else {
@@ -185,21 +212,35 @@ impl KernelBuffer {
             }
         });
 
-        Self {
-            prdt: unsafe { PhysMut::new(prds, prdt_frame.start_address) },
-            len,
+        unsafe {
+            prdt_frame
+                .start_address
+                .as_mut_ptr::<[Prd; PRDT_LIMIT]>()
+                .write(prds);
         }
+
+        Self {
+            data: data_frame.start_address,
+            prdt: prdt_frame.start_address,
+            len,
+            frame_count,
+        }
+    }
+
+    pub fn phys_addr(&self) -> PhysAddr {
+        self.data
+    }
+
+    pub fn prdt_phys(&self) -> u32 {
+        u32::try_from(self.prdt.0).expect("KernelBuffer PRDT is not DMA addressable")
     }
 }
 
 impl Drop for KernelBuffer {
     fn drop(&mut self) {
         let mut guard = BITMAP_MEMORY_MANAGER.lock();
-        guard.deallocate(&PhysFrame::<PageSize4KB>::new(self.prdt.phy_addr));
-        guard.deallocate_continuos_region(
-            PhysFrame::new(PhysAddr(self.prdt.inner[0].phy_addr as u64)),
-            self.len.div_ceil(4096),
-        );
+        guard.deallocate_continuos_region(PhysFrame::new(self.data), self.frame_count);
+        guard.deallocate(&PhysFrame::<PageSize4KB>::new(self.prdt));
     }
 }
 
@@ -216,23 +257,6 @@ pub struct Prdt {
 
 lazy_static! {
     pub static ref DISK_MANAGER: Mutex<Option<DiskManager<8>>> = Mutex::new(None);
-}
-#[repr(C)]
-struct PhysMut<T: 'static> {
-    inner: &'static mut T,
-    phy_addr: PhysAddr,
-}
-
-impl<T> PhysMut<T> {
-    unsafe fn new(data: T, phy_addr: PhysAddr) -> Self {
-        unsafe {
-            core::ptr::write(phy_addr.as_mut_ptr(), data);
-        }
-        Self {
-            inner: unsafe { phy_addr.as_mut() },
-            phy_addr,
-        }
-    }
 }
 
 pub fn init_prdt() -> &'static mut Prdt {
