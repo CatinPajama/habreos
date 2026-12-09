@@ -160,32 +160,43 @@ extern "x86-interrupt" fn ata_handler(_stack_frame: InterruptStackFrame) {
 
     let disk_manager = guard.as_mut().unwrap();
 
-    let disk_request = disk_manager.consume().unwrap();
+    let disk_request = disk_manager
+        .complete_current()
+        .expect("ATA interrupt with no pending request");
+    let buffer_index = disk_request.buffer_index;
 
-    let addr = disk_request.kernel_buffer.as_ptr();
-
-    if disk_request.pid == Pid(0) {
-        disk_manager.update_superblock(
-            u32::try_from(disk_request.kernel_buffer.phys_addr().0)
-                .expect("KernelBuffer is not DMA addressable"),
-        );
-    }
+    // if disk_request.pid == Pid(0) {
+    disk_manager.update_superblock(
+        u32::try_from(
+            disk_manager
+                .buffer(buffer_index)
+                .expect("completed request has no kernel buffer")
+                .phys_addr()
+                .0,
+        )
+        .expect("KernelBuffer is not DMA addressable"),
+    );
+    // }
 
     // println!("Disk request : {:?}", disk_request);
 
-    let str = unsafe { core::slice::from_raw_parts(addr, 50) };
-    str.chunks(16).for_each(|c| {
-        println!(
-            "{}",
-            c.iter()
-                .map(|&b| if (0x20..0x7f).contains(&b) {
-                    b as char
-                } else {
-                    '.'
-                })
-                .collect::<String>()
-        )
-    });
+    if let Some(buffer) = disk_manager.buffer(buffer_index) {
+        let addr = buffer.as_ptr();
+        let len = buffer.len().min(50);
+        let str = unsafe { core::slice::from_raw_parts(addr, len) };
+        str.chunks(16).for_each(|c| {
+            println!(
+                "{}",
+                c.iter()
+                    .map(|&b| if (0x20..0x7f).contains(&b) {
+                        b as char
+                    } else {
+                        '.'
+                    })
+                    .collect::<String>()
+            )
+        });
+    }
 
     disk_manager.reset();
     TASK_QUEUE.lock().wake(disk_request.pid);
@@ -214,10 +225,7 @@ extern "C" fn switch_task(rsp: u64) -> u64 {
     PIC.lock().pic_send_eoi(0x20);
 
     TASK_QUEUE.lock().clear_zombies();
-    let rsp = TASK_QUEUE
-        .lock()
-        .run_next()
-        .expect("no process in the queue");
+    let rsp = TASK_QUEUE.lock().run_next().unwrap_or(rsp);
 
     // println!("switching task {rsp}");
     rsp

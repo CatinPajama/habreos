@@ -1,4 +1,7 @@
-use core::ops::{Deref, DerefMut};
+use core::{
+    arch::asm,
+    ops::{Deref, DerefMut},
+};
 
 use alloc::{collections::VecDeque, vec::Vec};
 use bitflags::bitflags;
@@ -11,7 +14,7 @@ use crate::{
     interrupt::without_interrupts,
     page::{BITMAP_MEMORY_MANAGER, FrameAllocator as _, PHYS_MEM_OFFSET, PageSize4KB, PhysFrame},
     port, println, serial_println,
-    userspace::Pid,
+    userspace::{Pid, TASK_QUEUE},
 };
 
 use crate::page::PhysAddr;
@@ -22,8 +25,14 @@ const PRDT_LIMIT: usize = 8;
 pub struct DiskManager<const N: usize> {
     current_request: Option<DiskRequest>,
     queue: VecDeque<DiskRequest>,
+    buffers: Vec<Option<BufferSlot>>,
     header: PciConfigHeader,
     superblock: Option<MajorVersion>,
+}
+
+struct BufferSlot {
+    buffer: KernelBuffer,
+    completed: bool,
 }
 
 impl<const N: usize> DiskManager<N> {
@@ -32,13 +41,14 @@ impl<const N: usize> DiskManager<N> {
             header,
             queue: VecDeque::new(),
             current_request: None,
+            buffers: Vec::new(),
             superblock: None,
         }
     }
     pub fn update_superblock(&mut self, phy_addr: u32) {
         let ptr = (phy_addr as u64 + PHYS_MEM_OFFSET.get().unwrap()) as *const MajorVersion;
         self.superblock = Some(unsafe { (*ptr).clone() });
-
+        println!("{:?}", self.superblock.as_ref().unwrap());
         serial_println!(
             "{:?}",
             self.superblock
@@ -57,11 +67,64 @@ pub enum DiskError {
 
     #[error("Kernel buffer is too small for the requested transfer")]
     BufferTooSmall,
+
+    #[error("Disk manager has not been initialized")]
+    NotInitialized,
 }
 
 impl<const N: usize> DiskManager<N> {
+    pub fn insert_buffer(&mut self, buffer: KernelBuffer) -> usize {
+        let slot = BufferSlot {
+            buffer,
+            completed: false,
+        };
+        match self.buffers.iter().position(|s| s.is_none()) {
+            Some(index) => {
+                self.buffers[index] = Some(slot);
+                index
+            }
+            None => {
+                self.buffers.push(Some(slot));
+                self.buffers.len() - 1
+            }
+        }
+    }
+
+    pub fn is_completed(&self, index: usize) -> bool {
+        self.buffers
+            .get(index)
+            .and_then(|slot| slot.as_ref())
+            .map(|slot| slot.completed)
+            .unwrap_or(false)
+    }
+
+    fn mark_completed(&mut self, index: usize) {
+        if let Some(slot) = self.buffers.get_mut(index).and_then(|slot| slot.as_mut()) {
+            slot.completed = true;
+        }
+    }
+
+    pub fn take_buffer(&mut self, index: usize) -> Option<KernelBuffer> {
+        self.buffers
+            .get_mut(index)
+            .and_then(|slot| slot.take())
+            .map(|slot| slot.buffer)
+    }
+
+    pub fn buffer(&self, index: usize) -> Option<&KernelBuffer> {
+        self.buffers
+            .get(index)
+            .and_then(|slot| slot.as_ref())
+            .map(|slot| &slot.buffer)
+    }
+
     pub fn enqueue(&mut self, request: DiskRequest) -> Result<(), DiskError> {
-        if request.kernel_buffer.len() < request.sector_count as usize * 512 {
+        let buffer_len = self
+            .buffer(request.buffer_index)
+            .ok_or(DiskError::NotInitialized)?
+            .len();
+
+        if buffer_len < request.sector_count as usize * 512 {
             return Err(DiskError::BufferTooSmall);
         }
         if self.queue.len() >= N {
@@ -77,13 +140,11 @@ impl<const N: usize> DiskManager<N> {
         Ok(())
     }
 
-    pub fn consume(&mut self) -> Result<DiskRequest, DiskError> {
-        let disk_request = self
-            .current_request
-            .take()
-            .expect("Cannot consume empty request");
+    pub fn complete_current(&mut self) -> Option<DiskRequest> {
+        let disk_request = self.current_request.take()?;
+        self.mark_completed(disk_request.buffer_index);
         self.current_request = self.queue.pop_front();
-        Ok(disk_request)
+        Some(disk_request)
     }
 
     pub fn reset(&mut self) {
@@ -100,11 +161,10 @@ impl<const N: usize> DiskManager<N> {
             return Ok(());
         }
 
+        let buffer_index = self.current_request.as_ref().unwrap().buffer_index;
         let prdt_phys: u32 = self
-            .current_request
-            .as_mut()
-            .unwrap()
-            .kernel_buffer
+            .buffer(buffer_index)
+            .expect("DMA started on a request without a kernel buffer")
             .prdt_phys();
         // mask it since
         // bar can be of two types, I/O or Memory BAR, which is recognized by
@@ -133,12 +193,72 @@ impl<const N: usize> DiskManager<N> {
         Ok(())
     }
 }
+
+pub fn read_sectors(
+    pid: Pid,
+    lba: usize,
+    sector_count: u16,
+    slave: bool,
+) -> Result<KernelBuffer, DiskError> {
+    let buffer = KernelBuffer::new(sector_count as usize * 512);
+
+    let index = without_interrupts(|| -> Result<usize, DiskError> {
+        let index = {
+            let mut guard = DISK_MANAGER.lock();
+            let disk_manager = guard.as_mut().ok_or(DiskError::NotInitialized)?;
+            let index = disk_manager.insert_buffer(buffer);
+            let request = DiskRequest {
+                lba,
+                sector_count,
+                slave,
+                pid,
+                buffer_index: index,
+            };
+            if let Err(err) = disk_manager.enqueue(request) {
+                let _ = disk_manager.take_buffer(index);
+                return Err(err);
+            }
+            index
+        };
+
+        if pid != Pid(0) {
+            TASK_QUEUE.lock().mark_idle_if_possible();
+        }
+        Ok(index)
+    })?;
+
+    loop {
+        let completed = without_interrupts(|| {
+            DISK_MANAGER
+                .lock()
+                .as_ref()
+                .map(|disk_manager| disk_manager.is_completed(index))
+                .unwrap_or(false)
+        });
+        if completed {
+            break;
+        }
+        unsafe {
+            asm!("hlt");
+        }
+    }
+
+    without_interrupts(|| {
+        DISK_MANAGER
+            .lock()
+            .as_mut()
+            .and_then(|disk_manager| disk_manager.take_buffer(index))
+    })
+    .ok_or(DiskError::NotInitialized)
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct DiskRequest {
     pub lba: usize,
     pub sector_count: u16,
     pub slave: bool,
     pub pid: Pid,
-    pub kernel_buffer: KernelBuffer,
+    pub buffer_index: usize,
 }
 
 // this is for continously mapped regions
@@ -357,7 +477,7 @@ pub fn ata_read_dma_ext(disk_request: &DiskRequest) {
         sector_count,
         lba,
         pid: _,
-        kernel_buffer: _,
+        buffer_index: _,
     } = disk_request;
 
     let slavebit: u8 = if *slave { 1 } else { 0 };

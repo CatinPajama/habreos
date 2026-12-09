@@ -18,7 +18,7 @@ use crate::{
         PageTableEntryFlags, PhysAddr, PhysFrame, VirtAddr, fresh_page_table_copy,
         translate_virt_addr_to_phys,
     },
-    pci::{DISK_MANAGER, DiskRequest, KernelBuffer},
+    pci::read_sectors,
     println,
     registers::cr3::{self, Cr3Flags},
 };
@@ -131,27 +131,10 @@ extern "C" fn syscall_inner(
         interrupt::without_interrupts(|| TASK_QUEUE.lock().exit_current());
         halt();
     } else if syscall == SyscallNumber::Read as u64 {
-        let pid = interrupt::without_interrupts(|| {
-            let pid = TASK_QUEUE.lock().current;
-            DISK_MANAGER
-                .lock()
-                .as_mut()
-                .unwrap()
-                .enqueue(DiskRequest {
-                    lba: 0,
-                    sector_count: 2,
-                    slave: false,
-                    pid,
-                    kernel_buffer: KernelBuffer::new(2 * 512),
-                })
-                .unwrap();
-
-            TASK_QUEUE.lock().mark_idle();
-            pid
-        });
-
-        unsafe {
-            asm!("hlt");
+        let pid = TASK_QUEUE.lock().current();
+        match read_sectors(pid, 2, 2, true) {
+            Ok(buffer) => println!("disk read completed ({} bytes)", buffer.len()),
+            Err(err) => println!("disk read failed: {}", err),
         }
     }
 }
@@ -356,9 +339,9 @@ impl Task {
         page_table: PhysFrame,
         mapped_page: MappedPage,
     ) -> Self {
-        let kstack = Box::new([0; 4096]);
-        let _krsp = kstack.as_ptr() as u64 + 4096;
-        let top = (kstack.as_ptr() as u64 + 4096_u64) & !0xF;
+        let kstack = Box::new([0; 4 * 4096]);
+        let _krsp = kstack.as_ptr() as u64 + 4 * 4096;
+        let top = (kstack.as_ptr() as u64 + 4 * 4096_u64) & !0xF;
         let krsp = top - core::mem::size_of::<Context>() as u64;
         unsafe {
             (krsp as *mut Context).write(Context {
@@ -406,6 +389,10 @@ impl Scheduler {
         self.tasks.insert(pid, task);
         self.ready.push_back(pid);
     }
+
+    pub fn current(&self) -> Pid {
+        self.current
+    }
     pub fn save_context(&mut self, rsp: u64) {
         self.tasks.entry(self.current).and_modify(|f| f.krsp = rsp);
     }
@@ -449,6 +436,15 @@ impl Scheduler {
         let pid = self.current;
         self.ready.retain(|p| *p != pid);
         self.idle.push_back(pid);
+    }
+
+    pub fn mark_idle_if_possible(&mut self) -> bool {
+        if self.ready.iter().any(|p| *p != self.current) {
+            self.mark_idle();
+            true
+        } else {
+            false
+        }
     }
 
     pub fn clear_zombies(&mut self) {
