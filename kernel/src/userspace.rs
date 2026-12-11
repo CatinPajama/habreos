@@ -11,14 +11,16 @@ use alloc::{
 use spin::Mutex;
 
 use crate::{
+    fs::{BlockGroupDescriptor, DirectoryEntryIterator, Inode},
     gdt::update_rsp0,
-    halt, interrupt,
+    halt,
+    interrupt::{self, without_interrupts},
     page::{
         BITMAP_MEMORY_MANAGER, MappedPage, PHYS_MEM_OFFSET, Page, PageSize4KB, PageTable,
         PageTableEntryFlags, PhysAddr, PhysFrame, VirtAddr, fresh_page_table_copy,
         translate_virt_addr_to_phys,
     },
-    pci::read_sectors,
+    pci::{DISK_MANAGER, read_sectors},
     println,
     registers::cr3::{self, Cr3Flags},
 };
@@ -26,6 +28,8 @@ use crate::{
 const MSR_STAR: usize = 0xc0000081;
 const MSR_LSTAR: usize = 0xc0000082;
 const MSR_FMASK: usize = 0xc0000084;
+
+const SECTOR_SIZE: usize = 512;
 
 pub fn init_syscalls() {
     let handler_addr = handle_syscall as *const () as u64;
@@ -132,9 +136,67 @@ extern "C" fn syscall_inner(
         halt();
     } else if syscall == SyscallNumber::Read as u64 {
         let pid = TASK_QUEUE.lock().current();
-        match read_sectors(pid, 2, 2, true) {
-            Ok(buffer) => println!("disk read completed ({} bytes)", buffer.len()),
-            Err(err) => println!("disk read failed: {}", err),
+        let buffer = read_sectors(pid, 2, 2, true).unwrap();
+        println!("disk read completed ({} bytes)", buffer.len());
+
+        let lba = {
+            let (block_size, first_data_block, inodes_per_group, inode_size) =
+                without_interrupts(|| {
+                    let guard = DISK_MANAGER.lock();
+                    let sb = guard.as_ref().unwrap().superblock.as_ref().unwrap();
+                    (
+                        1024u32 << sb.base_super_block.shift_cnt_for_block_size,
+                        sb.base_super_block.superblock_block, // s_first_data_block
+                        sb.base_super_block.inode_cnt_per_block_group,
+                        sb.inode_size as u32,
+                    )
+                });
+            let spb = block_size as usize / SECTOR_SIZE;
+            let block_group_lba = (first_data_block as usize + 1) * spb;
+
+            let buffer2 = read_sectors(pid, block_group_lba, spb as u16, true).unwrap();
+
+            let root_inode = 2;
+            let group = (root_inode - 1) / inodes_per_group;
+            let index = (root_inode - 1) % inodes_per_group;
+
+            const GROUP_DESCRIPTOR_SIZE: usize = core::mem::size_of::<BlockGroupDescriptor>();
+            let start = GROUP_DESCRIPTOR_SIZE * group as usize;
+            let slice = &(&*buffer2)[start..start + GROUP_DESCRIPTOR_SIZE];
+
+            let block_group_descriptor = unsafe {
+                slice
+                    .as_ptr()
+                    .cast::<BlockGroupDescriptor>()
+                    .read_unaligned()
+            };
+
+            let inode_offset = index * inode_size as u32;
+            let inode_block = block_group_descriptor.inode_table_addr + inode_offset / block_size;
+            let off_in_block = inode_offset % block_size;
+
+            let buffer3 = read_sectors(
+                pid,
+                inode_block as usize * spb + off_in_block as usize / SECTOR_SIZE,
+                1,
+                true,
+            )
+            .unwrap();
+            let off = off_in_block as usize % SECTOR_SIZE;
+
+            let slice = &(&*buffer3)[off..off + size_of::<Inode>()];
+            let inode = unsafe { slice.as_ptr().cast::<Inode>().read_unaligned() };
+
+            inode.ptr.direct[0] as usize * spb
+        };
+
+        let buffer2 = read_sectors(pid, lba, 2, true).unwrap();
+        let mut iter = DirectoryEntryIterator {
+            buf: &*buffer2,
+            offset: 0,
+        };
+        for entry in iter {
+            println!("file: {}", entry.name);
         }
     }
 }
@@ -245,7 +307,7 @@ pub fn userspace_prog_1() -> ! {
 
             3:
                 mov rax, rbx
-                
+
                 syscall
 
                 mov rdx, rbx

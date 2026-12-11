@@ -27,7 +27,7 @@ pub struct DiskManager<const N: usize> {
     queue: VecDeque<DiskRequest>,
     buffers: Vec<Option<BufferSlot>>,
     header: PciConfigHeader,
-    superblock: Option<MajorVersion>,
+    pub superblock: Option<MajorVersion>,
 }
 
 struct BufferSlot {
@@ -48,15 +48,15 @@ impl<const N: usize> DiskManager<N> {
     pub fn update_superblock(&mut self, phy_addr: u32) {
         let ptr = (phy_addr as u64 + PHYS_MEM_OFFSET.get().unwrap()) as *const MajorVersion;
         self.superblock = Some(unsafe { (*ptr).clone() });
-        println!("{:?}", self.superblock.as_ref().unwrap());
-        serial_println!(
-            "{:?}",
-            self.superblock
-                .as_ref()
-                .unwrap()
-                .base_super_block
-                .ext2_signature
-        );
+        // println!("{:?}", self.superblock.as_ref().unwrap());
+        // serial_println!(
+        //     "{:?}",
+        //     self.superblock
+        //         .as_ref()
+        //         .unwrap()
+        //         .base_super_block
+        //         .ext2_signature
+        // );
     }
 }
 

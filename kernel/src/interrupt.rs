@@ -180,24 +180,24 @@ extern "x86-interrupt" fn ata_handler(_stack_frame: InterruptStackFrame) {
 
     // println!("Disk request : {:?}", disk_request);
 
-    if let Some(buffer) = disk_manager.buffer(buffer_index) {
-        let addr = buffer.as_ptr();
-        let len = buffer.len().min(50);
-        let str = unsafe { core::slice::from_raw_parts(addr, len) };
-        str.chunks(16).for_each(|c| {
-            println!(
-                "{}",
-                c.iter()
-                    .map(|&b| if (0x20..0x7f).contains(&b) {
-                        b as char
-                    } else {
-                        '.'
-                    })
-                    .collect::<String>()
-            )
-        });
-    }
-
+    //     if let Some(buffer) = disk_manager.buffer(buffer_index) {
+    //         let addr = buffer.as_ptr();
+    //         let len = buffer.len().min(50);
+    //         let str = unsafe { core::slice::from_raw_parts(addr, len) };
+    //         str.chunks(16).for_each(|c| {
+    //             println!(
+    //                 "{}",
+    //                 c.iter()
+    //                     .map(|&b| if (0x20..0x7f).contains(&b) {
+    //                         b as char
+    //                     } else {
+    //                         '.'
+    //                     })
+    //                     .collect::<String>()
+    //             )
+    //         });
+    //     }
+    //
     disk_manager.reset();
     TASK_QUEUE.lock().wake(disk_request.pid);
     let _ = disk_manager.start_dma();

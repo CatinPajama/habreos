@@ -10,7 +10,7 @@ pub struct MajorVersion {
     pub base_super_block: BaseSuperBlock,
 
     first_non_reserved_inode: u32,
-    inode_size: u16,
+    pub inode_size: u16,
     block_group: u16,
     optional_features: u32,
     required_features: u32,
@@ -44,12 +44,12 @@ pub struct BaseSuperBlock {
     reserved: u32,
     unallocted_block_cnt: u32,
     unallocted_inode_cnt: u32,
-    superblock_block: u32,
-    shift_cnt_for_block_size: u32,
+    pub superblock_block: u32,
+    pub shift_cnt_for_block_size: u32,
     shift_cnt_for_fragment_size: u32,
     block_cnt_per_block_group: u32,
     fragment_cnt_per_block_group: u32,
-    inode_cnt_per_block_group: u32,
+    pub inode_cnt_per_block_group: u32,
     last_mount_time: u32,
     last_written_time: u32,
     mount_cnt: u16,
@@ -82,7 +82,18 @@ enum ErrorHandlingMethod {
 }
 
 #[repr(C)]
-struct Inode {
+pub struct BlockGroupDescriptor {
+    block_usage_bitmap_addr: u32,
+    inode_usage_bitmap_addr: u32,
+    pub inode_table_addr: u32,
+    unallocated_block_cnt: u16,
+    unallocated_inode_cnt: u16,
+    directory_cnt: u16,
+    _unused: [u8; 14],
+}
+
+#[repr(C)]
+pub struct Inode {
     type_and_permission: InodeTypeAndPermissions,
     user_id: u16,
     lower_size: u32,
@@ -96,7 +107,7 @@ struct Inode {
     disk_sector_count: u32,
     flags: u32,
     os: u32,
-    ptr: InodePtr,
+    pub ptr: InodePtr,
     generation: u32,
     extended_attribute_block: u32,
     upper_size: u32,
@@ -116,8 +127,8 @@ enum InodeTypeAndPermissions {
 }
 
 #[repr(C)]
-struct InodePtr {
-    direct: [u32; 12],
+pub struct InodePtr {
+    pub direct: [u32; 12],
     singly_indirect: u32,
     doubly_indirect: u32,
     triply_indirect: u32,
@@ -142,17 +153,17 @@ struct DirectoryEntryHeader {
     entry_type: DirectoryEntryType,
 }
 
-struct DirectoryEntry {
+pub struct DirectoryEntry {
     header: DirectoryEntryHeader,
-    name: String,
+    pub name: String,
 }
 
-struct DirectoryEntryIterator {
-    buf: Box<[u8]>,
-    offset: usize,
+pub struct DirectoryEntryIterator<'a> {
+    pub buf: &'a [u8],
+    pub offset: usize,
 }
 
-impl Iterator for DirectoryEntryIterator {
+impl<'a> Iterator for DirectoryEntryIterator<'a> {
     type Item = DirectoryEntry;
     fn next(&mut self) -> Option<Self::Item> {
         if self.offset >= self.buf.len() {
@@ -200,7 +211,7 @@ pub fn test_iterator() {
     ]);
     //
     let mut iter = DirectoryEntryIterator {
-        buf: head,
+        buf: &head,
         offset: 0,
     };
 
