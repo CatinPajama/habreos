@@ -5,9 +5,7 @@ use core::{
 };
 use lazy_static::lazy_static;
 use limine::request::FramebufferRequest;
-use noto_sans_mono_bitmap::{
-    FontWeight, RasterHeight, get_raster,
-};
+use noto_sans_mono_bitmap::{FontWeight, RasterHeight, get_raster};
 use spin::Mutex;
 
 const SCROLL_DELAY: i32 = 100000;

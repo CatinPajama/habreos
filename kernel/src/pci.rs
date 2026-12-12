@@ -13,7 +13,7 @@ use crate::{
     fs::MajorVersion,
     interrupt::without_interrupts,
     page::{BITMAP_MEMORY_MANAGER, FrameAllocator as _, PHYS_MEM_OFFSET, PageSize4KB, PhysFrame},
-    port, println, serial_println,
+    port,
     userspace::{Pid, TASK_QUEUE},
 };
 
@@ -48,15 +48,6 @@ impl<const N: usize> DiskManager<N> {
     pub fn update_superblock(&mut self, phy_addr: u32) {
         let ptr = (phy_addr as u64 + PHYS_MEM_OFFSET.get().unwrap()) as *const MajorVersion;
         self.superblock = Some(unsafe { (*ptr).clone() });
-        // println!("{:?}", self.superblock.as_ref().unwrap());
-        // serial_println!(
-        //     "{:?}",
-        //     self.superblock
-        //         .as_ref()
-        //         .unwrap()
-        //         .base_super_block
-        //         .ext2_signature
-        // );
     }
 }
 
@@ -500,32 +491,6 @@ pub fn ata_read_dma_ext(disk_request: &DiskRequest) {
         PortIO::write(ATA_COMMAND, 0x25_u8);
     }
 }
-pub fn test_dma_shit(header: &PciConfigHeader, bus: u8, slot: u8, f: u8) {
-    // let frame = BITMAP_MEMORY_MANAGER.lock().allocate().unwrap();
-    // let frame2 = BITMAP_MEMORY_MANAGER.lock().allocate().unwrap();
-
-    // let start_addr = (frame.start_address + PHYS_MEM_OFFSET.get()) as *mut Prd;
-
-    // serial_println!("frame to be stored is {:x}", frame2.start_address);
-    // serial_println!(
-    // "virtual address of frame to be stored is {:x}",
-    // frame2.start_address + PHYS_MEM_OFFSET.get()
-    // );
-
-    // PRDT.lock().
-
-    // Following osdevwiki process
-    // because i keep forgetting
-
-    // 1. Prepare a PRDT in system memory
-    // unsafe {
-    //     *start_addr = Prd {
-    //         phy_addr: frame2.start_address as u32,
-    //         byte_count: 512,
-    //         flags: 0x8000,
-    //     }
-    // }
-}
 
 #[repr(C)]
 #[derive(Debug)]
@@ -657,12 +622,10 @@ fn check_function(bus: u8, device: u8, f: u8) {
     let header = PciConfigHeader::read(bus, device, f);
 
     if header.class_code == 0x1 {
-        println!("ATA device : {:?}", header);
         let cmd = pci_config_read_word(bus, device, f, 0x04);
         pci_config_write_word(bus, device, f, 0x04, (cmd & 0xFFFF) | 0x4);
 
         without_interrupts(|| {
-            println!("initialized disk manager");
             *DISK_MANAGER.lock() = Some(DiskManager::new(header));
         });
         // test_dma_shit(&header, bus, device, f);

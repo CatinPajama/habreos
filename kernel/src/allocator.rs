@@ -3,11 +3,8 @@ use core::{
     ptr::NonNull,
 };
 
-use crate::{
-    page::{
-        FrameAllocator, Page, PageSize4KB, PageTableEntryFlags, VirtAddr, active_level_4_table,
-    },
-    println,
+use crate::page::{
+    FrameAllocator, Page, PageSize4KB, PageTableEntryFlags, VirtAddr, active_level_4_table,
 };
 pub const HEAP_START: usize = 0xFFFFFFFF40000000;
 pub const HEAP_SIZE: usize = 200 * 4096;
@@ -251,7 +248,6 @@ unsafe impl GlobalAlloc for Locked<FreeList> {
         loop {
             match cursor.try_split(layout) {
                 Ok(addr) => {
-                    // println!("{:x}", addr);
                     return addr as *mut u8;
                 }
                 Err(cursor_) => {

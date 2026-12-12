@@ -9,11 +9,10 @@ use core::ops::DerefMut;
 use core::panic::PanicInfo;
 use habre::allocator::{ALLOCATOR, init_heap};
 use habre::fs::test_iterator;
-use habre::interrupt::without_interrupts;
 use habre::page::{BITMAP_MEMORY_MANAGER, PHYS_MEM_OFFSET, fresh_page_table_copy};
-use habre::pci::{DISK_MANAGER, DiskRequest, KernelBuffer, check_all_buses, init_prdt};
+use habre::pci::check_all_buses;
 use habre::registers::cr3;
-use habre::userspace::{Pid, init_syscalls, start_userspace};
+use habre::userspace::{init_syscalls, start_userspace};
 use habre::{halt, init};
 use habre::{interrupt, println};
 
@@ -72,11 +71,6 @@ unsafe extern "C" fn kmain() -> ! {
 
     BITMAP_MEMORY_MANAGER.lock().init(memory_map);
 
-    println!(
-        "{}",
-        CMD.get_response().unwrap().cmdline().to_str().unwrap()
-    );
-
     let custom_page_table_frame = fresh_page_table_copy();
 
     {
@@ -88,24 +82,10 @@ unsafe extern "C" fn kmain() -> ! {
 
     init_heap(BITMAP_MEMORY_MANAGER.lock().deref_mut());
     ALLOCATOR.lock().init();
-    // init_prdt();
     check_all_buses();
 
     test_iterator();
-    // #[cfg(test)]
-    // test_main();
-
     start_userspace();
     interrupt::enable();
     halt();
-    // println!("hi");
-    // let mut a = 0;
-    // loop {
-    //     println!("{}", a);
-    //     a += 1;
-    //     TASK_QUEUE.lock().run_next();
-    // }
-    // exec_fn_in_userspace(userspace_prog_2 as *const () as u64);
-    // println!("done");
-    // halt()
 }

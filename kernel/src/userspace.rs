@@ -121,7 +121,7 @@ pub enum SyscallNumber {
 extern "C" fn syscall_inner(
     arg1: u64,
     arg2: u64,
-    arg3: u64,
+    _arg3: u64,
     _arg4: u64,
     _arg5: u64,
     _arg6: u64,
@@ -136,8 +136,7 @@ extern "C" fn syscall_inner(
         halt();
     } else if syscall == SyscallNumber::Read as u64 {
         let pid = TASK_QUEUE.lock().current();
-        let buffer = read_sectors(pid, 2, 2, true).unwrap();
-        println!("disk read completed ({} bytes)", buffer.len());
+        let _buffer = read_sectors(pid, 2, 2, true).unwrap();
 
         let lba = {
             let (block_size, first_data_block, inodes_per_group, inode_size) =
@@ -171,7 +170,7 @@ extern "C" fn syscall_inner(
                     .read_unaligned()
             };
 
-            let inode_offset = index * inode_size as u32;
+            let inode_offset = index * inode_size;
             let inode_block = block_group_descriptor.inode_table_addr + inode_offset / block_size;
             let off_in_block = inode_offset % block_size;
 
@@ -191,8 +190,8 @@ extern "C" fn syscall_inner(
         };
 
         let buffer2 = read_sectors(pid, lba, 2, true).unwrap();
-        let mut iter = DirectoryEntryIterator {
-            buf: &*buffer2,
+        let iter = DirectoryEntryIterator {
+            buf: &buffer2,
             offset: 0,
         };
         for entry in iter {
@@ -236,8 +235,6 @@ pub fn userspace_prog_3() -> ! {
 pub fn jmp_to_usermode(code: u64, stack_end: u64) {
     const USER_CS: u64 = 0x33;
     const USER_SS: u64 = 0x2B;
-    println!("CODE IS {}", code);
-    println!("interrupt is {}", interrupt::are_interrupts_enabled());
     unsafe {
         core::arch::asm!(
             "push {ss}",
@@ -512,7 +509,6 @@ impl Scheduler {
     pub fn clear_zombies(&mut self) {
         self.zombies.retain(|pid| {
             if *pid != self.current {
-                println!("removing pid {}", pid.0);
                 self.tasks.remove(pid);
                 false
             } else {

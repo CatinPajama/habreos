@@ -14,7 +14,7 @@ use limine::{
     response::MemoryMapResponse,
 };
 
-use crate::{println, registers::cr3};
+use crate::registers::cr3;
 
 #[repr(transparent)]
 #[derive(Clone, Copy)]
@@ -611,11 +611,6 @@ impl BitmapMemoryManager {
             .find(|f| f.length as usize >= num_frames.div_ceil(8))
             .expect("Unable To Create Bitmap");
 
-        println!(
-            "index is {} {}",
-            index.base,
-            index.base % align_of::<usize>() as u64
-        );
         let slice = unsafe {
             core::slice::from_raw_parts_mut(
                 PhysAddr(index.base).translate().as_mut_ptr(),

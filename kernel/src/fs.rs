@@ -1,5 +1,3 @@
-use core::ffi::CStr;
-
 use alloc::{borrow::ToOwned, boxed::Box, string::String};
 
 use crate::println;
@@ -175,10 +173,6 @@ impl<'a> Iterator for DirectoryEntryIterator<'a> {
             )
         };
         let name_offset = self.offset + size_of::<DirectoryEntryHeader>();
-        println!(
-            "offset {} {}",
-            self.offset, directory_header.name_length_lsb
-        );
         let name_slice =
             &self.buf[name_offset..(name_offset + directory_header.name_length_lsb as usize)];
         let name = str::from_utf8(name_slice).unwrap().to_owned();
@@ -210,7 +204,7 @@ pub fn test_iterator() {
         0x6C, 0x65, 0x00, 0x00, 0x00,
     ]);
     //
-    let mut iter = DirectoryEntryIterator {
+    let iter = DirectoryEntryIterator {
         buf: &head,
         offset: 0,
     };

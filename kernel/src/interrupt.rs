@@ -1,13 +1,11 @@
 use crate::keyboard::KEYBOARD;
-use crate::page::PHYS_MEM_OFFSET;
 use crate::pci::DISK_MANAGER;
 use crate::pic::PIC;
 use crate::registers::{cr2, rflag};
-use crate::userspace::{Pid, TASK_QUEUE};
+use crate::userspace::TASK_QUEUE;
 use core::arch::{asm, naked_asm};
 
-use crate::{halt, println, serial_println};
-use alloc::string::String;
+use crate::{halt, println};
 use lazy_static::lazy_static;
 
 pub fn enable() {
@@ -102,11 +100,7 @@ impl Idt {
             ata_handler as *const () as u64,
             0x8E00,
         );
-        idt.add(
-            InterruptVectorNumber::AtaDma2,
-            ata_handler_2 as *const () as u64,
-            0x8E00,
-        );
+
         idt
     }
     fn add(&mut self, vector: InterruptVectorNumber, fptr: u64, options: u16) {
@@ -151,10 +145,6 @@ extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
     println!("Breakpoint \n{:#?}", stack_frame);
 }
 
-extern "x86-interrupt" fn ata_handler_2(stack_frame: InterruptStackFrame) {
-    serial_println!("LOOOL");
-}
-
 extern "x86-interrupt" fn ata_handler(_stack_frame: InterruptStackFrame) {
     let mut guard = DISK_MANAGER.lock();
 
@@ -176,28 +166,6 @@ extern "x86-interrupt" fn ata_handler(_stack_frame: InterruptStackFrame) {
         )
         .expect("KernelBuffer is not DMA addressable"),
     );
-    // }
-
-    // println!("Disk request : {:?}", disk_request);
-
-    //     if let Some(buffer) = disk_manager.buffer(buffer_index) {
-    //         let addr = buffer.as_ptr();
-    //         let len = buffer.len().min(50);
-    //         let str = unsafe { core::slice::from_raw_parts(addr, len) };
-    //         str.chunks(16).for_each(|c| {
-    //             println!(
-    //                 "{}",
-    //                 c.iter()
-    //                     .map(|&b| if (0x20..0x7f).contains(&b) {
-    //                         b as char
-    //                     } else {
-    //                         '.'
-    //                     })
-    //                     .collect::<String>()
-    //             )
-    //         });
-    //     }
-    //
     disk_manager.reset();
     TASK_QUEUE.lock().wake(disk_request.pid);
     let _ = disk_manager.start_dma();
@@ -225,10 +193,8 @@ extern "C" fn switch_task(rsp: u64) -> u64 {
     PIC.lock().pic_send_eoi(0x20);
 
     TASK_QUEUE.lock().clear_zombies();
-    let rsp = TASK_QUEUE.lock().run_next().unwrap_or(rsp);
 
-    // println!("switching task {rsp}");
-    rsp
+    TASK_QUEUE.lock().run_next().unwrap_or(rsp)
 }
 
 extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStackFrame) {
