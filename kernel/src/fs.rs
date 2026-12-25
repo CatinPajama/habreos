@@ -1,6 +1,71 @@
 use alloc::{borrow::ToOwned, boxed::Box, string::String};
 
-use crate::println;
+use crate::{
+    block::{BlockDevice, BlockError, SECTOR_SIZE},
+    println,
+};
+
+pub const ROOT_INODE: u32 = 2;
+const SUPERBLOCK_LBA: usize = 1024 / SECTOR_SIZE;
+
+pub struct Ext2<D: BlockDevice> {
+    device: D,
+    block_size: usize,
+    superblock_block: u32,
+    inodes_per_group: u32,
+    inode_size: u16,
+}
+
+impl<D: BlockDevice> Ext2<D> {
+    pub fn new(device: D) -> Result<Self, BlockError> {
+        let sector_count = size_of::<MajorVersion>() / SECTOR_SIZE;
+        let buf = device.read_sectors(SUPERBLOCK_LBA, sector_count as u16)?;
+        let superblock = unsafe { buf.as_ptr().cast::<MajorVersion>().read_unaligned() };
+        let base = &superblock.base_super_block;
+
+        Ok(Self {
+            device,
+            block_size: 1024 << base.shift_cnt_for_block_size,
+            superblock_block: base.superblock_block,
+            inodes_per_group: base.inode_cnt_per_block_group,
+            inode_size: superblock.inode_size,
+        })
+    }
+
+    pub fn block_size(&self) -> usize {
+        self.block_size
+    }
+
+    pub fn read_block(&self, block: u32) -> Result<D::Buffer, BlockError> {
+        let sectors_per_block = self.block_size / SECTOR_SIZE;
+        let lba = block as usize * sectors_per_block;
+        self.device.read_sectors(lba, sectors_per_block as u16)
+    }
+
+    pub fn read_inode(&self, inode: u32) -> Result<Inode, BlockError> {
+        let group = (inode - 1) / self.inodes_per_group;
+        let index = (inode - 1) % self.inodes_per_group;
+
+        let descriptor = self.read_block_group_descriptor(group)?;
+        let offset = descriptor.inode_table_addr as usize * self.block_size
+            + index as usize * self.inode_size as usize;
+        unsafe { read_struct(&self.device, offset) }
+    }
+
+    fn read_block_group_descriptor(&self, group: u32) -> Result<BlockGroupDescriptor, BlockError> {
+        let table_block = self.superblock_block as usize + 1;
+        let offset =
+            table_block * self.block_size + group as usize * size_of::<BlockGroupDescriptor>();
+        unsafe { read_struct(&self.device, offset) }
+    }
+}
+
+unsafe fn read_struct<T>(device: &impl BlockDevice, offset: usize) -> Result<T, BlockError> {
+    let buf = device.read_sectors(offset / SECTOR_SIZE, 1)?;
+    let start = offset % SECTOR_SIZE;
+    let bytes = &buf[start..start + size_of::<T>()];
+    Ok(unsafe { bytes.as_ptr().cast::<T>().read_unaligned() })
+}
 
 #[repr(C)]
 #[derive(Debug, Clone)]

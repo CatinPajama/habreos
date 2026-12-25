@@ -10,7 +10,7 @@ use lazy_static::lazy_static;
 use spin::Mutex;
 
 use crate::{
-    fs::MajorVersion,
+    block::{BlockDevice, BlockError, SECTOR_SIZE},
     interrupt::without_interrupts,
     page::{BITMAP_MEMORY_MANAGER, FrameAllocator as _, PHYS_MEM_OFFSET, PageSize4KB, PhysFrame},
     port,
@@ -27,7 +27,6 @@ pub struct DiskManager<const N: usize> {
     queue: VecDeque<DiskRequest>,
     buffers: Vec<Option<BufferSlot>>,
     header: PciConfigHeader,
-    pub superblock: Option<MajorVersion>,
 }
 
 struct BufferSlot {
@@ -42,12 +41,7 @@ impl<const N: usize> DiskManager<N> {
             queue: VecDeque::new(),
             current_request: None,
             buffers: Vec::new(),
-            superblock: None,
         }
-    }
-    pub fn update_superblock(&mut self, phy_addr: u32) {
-        let ptr = (phy_addr as u64 + PHYS_MEM_OFFSET.get().unwrap()) as *const MajorVersion;
-        self.superblock = Some(unsafe { (*ptr).clone() });
     }
 }
 
@@ -241,6 +235,31 @@ pub fn read_sectors(
             .and_then(|disk_manager| disk_manager.take_buffer(index))
     })
     .ok_or(DiskError::NotInitialized)
+}
+
+pub struct AtaDisk {
+    slave: bool,
+}
+
+impl AtaDisk {
+    pub const fn new(slave: bool) -> Self {
+        Self { slave }
+    }
+}
+
+impl BlockDevice for AtaDisk {
+    type Buffer = KernelBuffer;
+
+    fn read_sectors(&self, lba: usize, sector_count: u16) -> Result<Self::Buffer, BlockError> {
+        // a single request can't transfer more than what the PRDT describes
+        const MAX_SECTORS: usize = PRDT_LIMIT * 4096 / SECTOR_SIZE;
+
+        if !(1..=MAX_SECTORS).contains(&(sector_count as usize)) {
+            return Err(BlockError::InvalidSectorCount);
+        }
+        let pid = without_interrupts(|| TASK_QUEUE.lock().current());
+        Ok(read_sectors(pid, lba, sector_count, self.slave)?)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

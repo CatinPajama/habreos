@@ -153,19 +153,6 @@ extern "x86-interrupt" fn ata_handler(_stack_frame: InterruptStackFrame) {
     let disk_request = disk_manager
         .complete_current()
         .expect("ATA interrupt with no pending request");
-    let buffer_index = disk_request.buffer_index;
-
-    // if disk_request.pid == Pid(0) {
-    disk_manager.update_superblock(
-        u32::try_from(
-            disk_manager
-                .buffer(buffer_index)
-                .expect("completed request has no kernel buffer")
-                .phys_addr()
-                .0,
-        )
-        .expect("KernelBuffer is not DMA addressable"),
-    );
     disk_manager.reset();
     TASK_QUEUE.lock().wake(disk_request.pid);
     let _ = disk_manager.start_dma();
