@@ -10,7 +10,7 @@ use lazy_static::lazy_static;
 use spin::Mutex;
 
 use crate::{
-    block::{BlockDevice, BlockError, SECTOR_SIZE},
+    block::{BlockDevice, BlockError},
     interrupt::without_interrupts,
     page::{BITMAP_MEMORY_MANAGER, FrameAllocator as _, PHYS_MEM_OFFSET, PageSize4KB, PhysFrame},
     port,
@@ -21,12 +21,14 @@ use crate::page::PhysAddr;
 use port::PortIO;
 
 const PRDT_LIMIT: usize = 8;
+const DEFAULT_SECTOR_SIZE: usize = 512;
 
 pub struct DiskManager<const N: usize> {
     current_request: Option<DiskRequest>,
     queue: VecDeque<DiskRequest>,
     buffers: Vec<Option<BufferSlot>>,
     header: PciConfigHeader,
+    sector_sizes: [Option<usize>; 2],
 }
 
 struct BufferSlot {
@@ -35,9 +37,10 @@ struct BufferSlot {
 }
 
 impl<const N: usize> DiskManager<N> {
-    fn new(header: PciConfigHeader) -> Self {
+    fn new(header: PciConfigHeader, sector_sizes: [Option<usize>; 2]) -> Self {
         Self {
             header,
+            sector_sizes,
             queue: VecDeque::new(),
             current_request: None,
             buffers: Vec::new(),
@@ -55,6 +58,9 @@ pub enum DiskError {
 
     #[error("Disk manager has not been initialized")]
     NotInitialized,
+
+    #[error("No usable ATA disk is attached at this position")]
+    NoDevice,
 }
 
 impl<const N: usize> DiskManager<N> {
@@ -103,13 +109,18 @@ impl<const N: usize> DiskManager<N> {
             .map(|slot| &slot.buffer)
     }
 
+    pub fn sector_size(&self, slave: bool) -> Result<usize, DiskError> {
+        self.sector_sizes[usize::from(slave)].ok_or(DiskError::NoDevice)
+    }
+
     pub fn enqueue(&mut self, request: DiskRequest) -> Result<(), DiskError> {
+        let sector_size = self.sector_size(request.slave)?;
         let buffer_len = self
             .buffer(request.buffer_index)
             .ok_or(DiskError::NotInitialized)?
             .len();
 
-        if buffer_len < request.sector_count as usize * 512 {
+        if buffer_len < request.sector_count as usize * sector_size {
             return Err(DiskError::BufferTooSmall);
         }
         if self.queue.len() >= N {
@@ -183,9 +194,9 @@ pub fn read_sectors(
     pid: Pid,
     lba: usize,
     sector_count: u16,
-    slave: bool,
+    disk: &AtaDisk,
 ) -> Result<KernelBuffer, DiskError> {
-    let buffer = KernelBuffer::new(sector_count as usize * 512);
+    let buffer = KernelBuffer::new(sector_count as usize * disk.sector_size);
 
     let index = without_interrupts(|| -> Result<usize, DiskError> {
         let index = {
@@ -195,7 +206,7 @@ pub fn read_sectors(
             let request = DiskRequest {
                 lba,
                 sector_count,
-                slave,
+                slave: disk.slave,
                 pid,
                 buffer_index: index,
             };
@@ -239,26 +250,38 @@ pub fn read_sectors(
 
 pub struct AtaDisk {
     slave: bool,
+    sector_size: usize,
 }
 
 impl AtaDisk {
-    pub const fn new(slave: bool) -> Self {
-        Self { slave }
+    pub fn new(slave: bool) -> Result<Self, DiskError> {
+        let sector_size = without_interrupts(|| {
+            DISK_MANAGER
+                .lock()
+                .as_ref()
+                .ok_or(DiskError::NotInitialized)?
+                .sector_size(slave)
+        })?;
+        Ok(Self { slave, sector_size })
     }
 }
 
 impl BlockDevice for AtaDisk {
     type Buffer = KernelBuffer;
 
+    fn block_size(&self) -> usize {
+        self.sector_size
+    }
+
     fn read_sectors(&self, lba: usize, sector_count: u16) -> Result<Self::Buffer, BlockError> {
         // a single request can't transfer more than what the PRDT describes
-        const MAX_SECTORS: usize = PRDT_LIMIT * 4096 / SECTOR_SIZE;
+        let max_sectors = PRDT_LIMIT * 4096 / self.sector_size;
 
-        if !(1..=MAX_SECTORS).contains(&(sector_count as usize)) {
+        if !(1..=max_sectors).contains(&(sector_count as usize)) {
             return Err(BlockError::InvalidSectorCount);
         }
         let pid = without_interrupts(|| TASK_QUEUE.lock().current());
-        Ok(read_sectors(pid, lba, sector_count, self.slave)?)
+        Ok(read_sectors(pid, lba, sector_count, self)?)
     }
 }
 
@@ -474,12 +497,87 @@ pub struct Prd {
     flags: u16,
 }
 
+const ATA_DATA: u16 = 0x1F0;
 const ATA_SECCOUNT: u16 = 0x1F2;
 const ATA_LBA_LOW: u16 = 0x1F3;
 const ATA_LBA_MID: u16 = 0x1F4;
 const ATA_LBA_HIGH: u16 = 0x1F5;
 const ATA_DRIVE_HEAD: u16 = 0x1F6;
 const ATA_COMMAND: u16 = 0x1F7;
+const ATA_STATUS: u16 = ATA_COMMAND;
+const ATA_CONTROL: u16 = 0x3F6;
+
+const ATA_CONTROL_DISABLE_IRQ: u8 = 1 << 1;
+
+const ATA_STATUS_ERR: u8 = 1 << 0;
+const ATA_STATUS_DRQ: u8 = 1 << 3;
+const ATA_STATUS_DF: u8 = 1 << 5;
+const ATA_STATUS_BSY: u8 = 1 << 7;
+
+const ATA_POLL_LIMIT: usize = 1_000_000;
+
+fn ata_delay() {
+    for _ in 0..15 {
+        let _: u8 = unsafe { PortIO::read(ATA_CONTROL) };
+    }
+}
+
+fn ata_wait_not_busy() -> Option<u8> {
+    (0..ATA_POLL_LIMIT)
+        .map(|_| unsafe { <u8 as PortIO>::read(ATA_CONTROL) })
+        .find(|status| status & ATA_STATUS_BSY == 0)
+}
+
+fn ata_identify(slave: bool) -> Option<[u16; 256]> {
+    unsafe {
+        if <u8 as PortIO>::read(ATA_CONTROL) == 0xFF {
+            return None;
+        }
+
+        PortIO::write(ATA_CONTROL, ATA_CONTROL_DISABLE_IRQ);
+        let data = ata_identify_polled(slave);
+        let _: u8 = PortIO::read(ATA_STATUS);
+        PortIO::write(ATA_CONTROL, 0_u8);
+        data
+    }
+}
+
+unsafe fn ata_identify_polled(slave: bool) -> Option<[u16; 256]> {
+    unsafe {
+        ata_wait_not_busy()?;
+        PortIO::write(ATA_DRIVE_HEAD, 0xA0_u8 | (u8::from(slave) << 4));
+        ata_delay();
+        ata_wait_not_busy()?;
+
+        PortIO::write(ATA_SECCOUNT, 0_u8);
+        PortIO::write(ATA_LBA_LOW, 0_u8);
+        PortIO::write(ATA_LBA_MID, 0_u8);
+        PortIO::write(ATA_LBA_HIGH, 0_u8);
+
+        PortIO::write(ATA_COMMAND, 0xEC_u8);
+        ata_delay();
+
+        let status = ata_wait_not_busy()?;
+        if status & (ATA_STATUS_ERR | ATA_STATUS_DF) != 0 || status & ATA_STATUS_DRQ == 0 {
+            return None;
+        }
+
+        Some(core::array::from_fn(|_| PortIO::read(ATA_DATA)))
+    }
+}
+
+fn logical_sector_size(identify: &[u16; 256]) -> Option<usize> {
+    let word_106 = identify[106];
+    let is_valid = word_106 >> 14 == 0b01;
+    let is_larger_than_default = word_106 & (1 << 12) != 0;
+
+    if !is_valid || !is_larger_than_default {
+        return Some(DEFAULT_SECTOR_SIZE);
+    }
+
+    let size = (usize::from(identify[118]) << 16 | usize::from(identify[117])) * 2;
+    (size > DEFAULT_SECTOR_SIZE && size.is_power_of_two()).then_some(size)
+}
 
 pub fn ata_read_dma_ext(disk_request: &DiskRequest) {
     let DiskRequest {
@@ -645,8 +743,30 @@ fn check_function(bus: u8, device: u8, f: u8) {
         pci_config_write_word(bus, device, f, 0x04, (cmd & 0xFFFF) | 0x4);
 
         without_interrupts(|| {
-            *DISK_MANAGER.lock() = Some(DiskManager::new(header));
+            let sector_sizes = [false, true]
+                .map(|slave| ata_identify(slave).and_then(|data| logical_sector_size(&data)));
+            *DISK_MANAGER.lock() = Some(DiskManager::new(header, sector_sizes));
         });
         // test_dma_shit(&header, bus, device, f);
     }
+}
+
+#[test_case]
+fn sector_size_defaults_to_512() {
+    assert_eq!(logical_sector_size(&[0; 256]), Some(512));
+
+    let mut identify = [0; 256];
+    identify[106] = 0x6003;
+    assert_eq!(logical_sector_size(&identify), Some(512));
+}
+
+#[test_case]
+fn sector_size_of_4k_native_drive() {
+    let mut identify = [0; 256];
+    identify[106] = 0x5000;
+    identify[117] = 2048;
+    assert_eq!(logical_sector_size(&identify), Some(4096));
+
+    identify[117] = 0;
+    assert_eq!(logical_sector_size(&identify), None);
 }

@@ -132,7 +132,7 @@ extern "C" fn syscall_inner(
         interrupt::without_interrupts(|| TASK_QUEUE.lock().exit_current());
         halt();
     } else if syscall == SyscallNumber::Read as u64 {
-        let fs = Ext2::new(AtaDisk::new(true)).unwrap();
+        let fs = Ext2::new(AtaDisk::new(true).unwrap()).unwrap();
         let root = fs.read_inode(ROOT_INODE).unwrap();
 
         let buffer = fs.read_block(root.ptr.direct[0]).unwrap();

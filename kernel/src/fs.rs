@@ -1,12 +1,12 @@
 use alloc::{borrow::ToOwned, boxed::Box, string::String};
 
 use crate::{
-    block::{BlockDevice, BlockError, SECTOR_SIZE},
+    block::{BlockDevice, BlockError},
     println,
 };
 
 pub const ROOT_INODE: u32 = 2;
-const SUPERBLOCK_LBA: usize = 1024 / SECTOR_SIZE;
+const SUPERBLOCK_OFFSET: usize = 1024;
 
 pub struct Ext2<D: BlockDevice> {
     device: D,
@@ -18,14 +18,17 @@ pub struct Ext2<D: BlockDevice> {
 
 impl<D: BlockDevice> Ext2<D> {
     pub fn new(device: D) -> Result<Self, BlockError> {
-        let sector_count = size_of::<MajorVersion>() / SECTOR_SIZE;
-        let buf = device.read_sectors(SUPERBLOCK_LBA, sector_count as u16)?;
-        let superblock = unsafe { buf.as_ptr().cast::<MajorVersion>().read_unaligned() };
+        let superblock: MajorVersion = unsafe { read_struct(&device, SUPERBLOCK_OFFSET)? };
         let base = &superblock.base_super_block;
+        let block_size = 1024 << base.shift_cnt_for_block_size;
+
+        if block_size % device.block_size() != 0 {
+            return Err(BlockError::UnsupportedBlockSize);
+        }
 
         Ok(Self {
             device,
-            block_size: 1024 << base.shift_cnt_for_block_size,
+            block_size,
             superblock_block: base.superblock_block,
             inodes_per_group: base.inode_cnt_per_block_group,
             inode_size: superblock.inode_size,
@@ -37,7 +40,7 @@ impl<D: BlockDevice> Ext2<D> {
     }
 
     pub fn read_block(&self, block: u32) -> Result<D::Buffer, BlockError> {
-        let sectors_per_block = self.block_size / SECTOR_SIZE;
+        let sectors_per_block = self.block_size / self.device.block_size();
         let lba = block as usize * sectors_per_block;
         self.device.read_sectors(lba, sectors_per_block as u16)
     }
@@ -61,8 +64,10 @@ impl<D: BlockDevice> Ext2<D> {
 }
 
 unsafe fn read_struct<T>(device: &impl BlockDevice, offset: usize) -> Result<T, BlockError> {
-    let buf = device.read_sectors(offset / SECTOR_SIZE, 1)?;
-    let start = offset % SECTOR_SIZE;
+    let sector_size = device.block_size();
+    let start = offset % sector_size;
+    let sector_count = (start + size_of::<T>()).div_ceil(sector_size);
+    let buf = device.read_sectors(offset / sector_size, sector_count as u16)?;
     let bytes = &buf[start..start + size_of::<T>()];
     Ok(unsafe { bytes.as_ptr().cast::<T>().read_unaligned() })
 }
