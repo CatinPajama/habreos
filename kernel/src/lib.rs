@@ -13,6 +13,7 @@ use core::{arch::asm, panic::PanicInfo};
 pub mod allocator;
 pub mod block;
 pub mod gdt;
+pub mod gpt;
 pub mod interrupt;
 pub mod keyboard;
 pub mod page;

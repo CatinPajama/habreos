@@ -51,6 +51,7 @@ run-hdd: run-hdd-$(KARCH)
 run-x86_64: edk2-ovmf $(IMAGE_NAME).iso $(EXT2_IMAGE)
 	qemu-system-$(KARCH) \
 		-M pc \
+		-drive if=pflash,unit=0,format=raw,file=edk2-ovmf/ovmf-code-$(KARCH).fd,readonly=on \
 		-hda $(IMAGE_NAME).iso \
 		$(EXT2_DRIVE_PC) \
 		$(QEMUFLAGS)
@@ -186,7 +187,6 @@ ifeq ($(KARCH),x86_64)
 		--efi-boot boot/limine/limine-uefi-cd.bin \
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		iso_root -o $(IMAGE_NAME).iso
-	./limine/limine bios-install $(IMAGE_NAME).iso
 endif
 ifeq ($(KARCH),aarch64)
 	cp -v limine/limine-uefi-cd.bin iso_root/boot/limine/

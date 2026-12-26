@@ -11,9 +11,10 @@ use alloc::{
 use spin::Mutex;
 
 use crate::{
+    block::BlockDevice,
     fs::{DirectoryEntryIterator, Ext2, ROOT_INODE},
     gdt::update_rsp0,
-    halt, interrupt,
+    gpt, halt, interrupt,
     page::{
         BITMAP_MEMORY_MANAGER, MappedPage, PHYS_MEM_OFFSET, Page, PageSize4KB, PageTable,
         PageTableEntryFlags, PhysAddr, PhysFrame, VirtAddr, fresh_page_table_copy,
@@ -142,6 +143,24 @@ extern "C" fn syscall_inner(
         };
         for entry in iter {
             println!("file: {}", entry.name);
+        }
+        let ata = AtaDisk::new(false).unwrap();
+        let header = match gpt::Header::new(&ata) {
+            Ok(header) => header,
+            Err(err) => {
+                println!("gpt: {}", err);
+                return;
+            }
+        };
+
+        let total = header.last_usable_block + 1; // read before `header` moves into the cursor
+        let block_size = ata.block_size() as u64;
+
+        let cursor = { gpt::Cursor::new(&ata, header) }.unwrap();
+
+        for (i, entry) in cursor.enumerate() {
+            // if Item is a Result, add: let entry = entry?;
+            entry.print(i + 1, total, block_size);
         }
     }
 }

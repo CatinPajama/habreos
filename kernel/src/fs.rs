@@ -201,6 +201,44 @@ pub struct InodePtr {
     doubly_indirect: u32,
     triply_indirect: u32,
 }
+
+// struct BlockCursor<'a> {
+//     pid: Pid,
+//     level: u8,
+//     index: usize,
+//     inode_ptr: &'a InodePtr,
+//     block: Option<KernelBuffer>,
+//     spb: u16,
+// }
+
+// impl<'a> Iterator for BlockCursor<'a> {
+//     type Item = u32;
+//     fn next(&mut self) -> Option<u32> {
+//         match self.level {
+//             0 => {
+//                 let block = self.inode_ptr.direct[self.index];
+//                 self.index += 1;
+//                 Some(block)
+//             }
+//             1 => {
+//                 let offset = 4 * self.index;
+//                 let block = self.block.get_or_insert_with(|| {
+//                     read_sectors(
+//                         self.pid,
+//                         self.inode_ptr.singly_indirect as usize,
+//                         self.spb,
+//                         true,
+//                     )
+//                     .unwrap()
+//                 });
+//                 let bytes: [u8; 4] = block.get(offset..offset + 4)?.try_into().unwrap();
+//                 Some(u32::from_le_bytes(bytes))
+//             }
+//             _ => None,
+//         }
+//     }
+// }
+
 #[repr(u8)]
 enum DirectoryEntryType {
     Unknown = 0,

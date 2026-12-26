@@ -8,12 +8,13 @@ extern crate alloc;
 use core::ops::DerefMut;
 use core::panic::PanicInfo;
 use habre::allocator::{ALLOCATOR, init_heap};
+use habre::block::BlockDevice;
 use habre::fs::test_iterator;
 use habre::page::{BITMAP_MEMORY_MANAGER, PHYS_MEM_OFFSET, fresh_page_table_copy};
-use habre::pci::check_all_buses;
+use habre::pci::{AtaDisk, check_all_buses};
 use habre::registers::cr3;
 use habre::userspace::{init_syscalls, start_userspace};
-use habre::{halt, init};
+use habre::{gpt, halt, init};
 use habre::{interrupt, println};
 
 #[cfg(test)]
