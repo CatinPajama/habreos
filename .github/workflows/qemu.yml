@@ -24,7 +24,7 @@ jobs:
         run: |
           rustup toolchain install nightly --profile minimal --target x86_64-unknown-none
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xorriso
+          sudo apt-get install -y --no-install-recommends xorriso fdisk
 
       - name: Build ISO, ext2 disk and firmware
         run: |

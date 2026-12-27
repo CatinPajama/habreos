@@ -8,6 +8,33 @@ use crate::{
 pub const ROOT_INODE: u32 = 2;
 const SUPERBLOCK_OFFSET: usize = 1024;
 
+trait Filesystem {}
+
+pub struct Partition<B> {
+    offset: usize,
+    block_device: B,
+}
+
+impl<B: BlockDevice> Partition<B> {
+    pub fn new(offset: usize, block_device: B) -> Self {
+        Self {
+            offset,
+            block_device,
+        }
+    }
+}
+
+impl<B: BlockDevice> BlockDevice for Partition<B> {
+    type Buffer = B::Buffer;
+    fn read_sectors(&self, lba: usize, sector_count: u16) -> Result<Self::Buffer, BlockError> {
+        self.block_device
+            .read_sectors(lba + self.offset, sector_count)
+    }
+    fn block_size(&self) -> usize {
+        self.block_device.block_size()
+    }
+}
+
 pub struct Ext2<D: BlockDevice> {
     device: D,
     block_size: usize,
@@ -15,6 +42,8 @@ pub struct Ext2<D: BlockDevice> {
     inodes_per_group: u32,
     inode_size: u16,
 }
+
+impl<D: BlockDevice> Filesystem for Ext2<D> {}
 
 impl<D: BlockDevice> Ext2<D> {
     pub fn new(device: D) -> Result<Self, BlockError> {

@@ -11,7 +11,7 @@ use alloc::{
 
 use crate::{
     block::BlockDevice,
-    fs::{DirectoryEntryIterator, Ext2, ROOT_INODE},
+    fs::{DirectoryEntryIterator, Ext2, Partition, ROOT_INODE},
     gdt::update_rsp0,
     gpt, halt, interrupt,
     irq_mutex::IrqMutex,
@@ -133,18 +133,7 @@ extern "C" fn syscall_inner(
         interrupt::without_interrupts(|| TASK_QUEUE.lock().exit_current());
         halt();
     } else if syscall == SyscallNumber::Read as u64 {
-        let fs = Ext2::new(AtaDisk::new(true).unwrap()).unwrap();
-        let root = fs.read_inode(ROOT_INODE).unwrap();
-
-        let buffer = fs.read_block(root.ptr.direct[0]).unwrap();
-        let iter = DirectoryEntryIterator {
-            buf: &buffer,
-            offset: 0,
-        };
-        for entry in iter {
-            println!("file: {}", entry.name);
-        }
-        let ata = AtaDisk::new(false).unwrap();
+        let ata = AtaDisk::new(true).unwrap();
         let header = match gpt::Header::new(&ata) {
             Ok(header) => header,
             Err(err) => {
@@ -156,11 +145,26 @@ extern "C" fn syscall_inner(
         let total = header.last_usable_block + 1; // read before `header` moves into the cursor
         let block_size = ata.block_size() as u64;
 
-        let cursor = { gpt::Cursor::new(&ata, header) }.unwrap();
+        let mut cursor = { gpt::Cursor::new(&ata, header) }.unwrap();
 
-        for (i, entry) in cursor.enumerate() {
-            // if Item is a Result, add: let entry = entry?;
-            entry.print(i + 1, total, block_size);
+        // TODO: always ext2 in that drive hence
+        let ext2_offset = cursor.next().expect("no partitions").start_lba as usize;
+
+        // for (i, entry) in cursor.enumerate() {
+        //     // if Item is a Result, add: let entry = entry?;
+        //     entry.print(i + 1, total, block_size);
+        // }
+
+        let fs = Ext2::new(Partition::new(ext2_offset, AtaDisk::new(true).unwrap())).unwrap();
+        let root = fs.read_inode(ROOT_INODE).unwrap();
+
+        let buffer = fs.read_block(root.ptr.direct[0]).unwrap();
+        let iter = DirectoryEntryIterator {
+            buf: &buffer,
+            offset: 0,
+        };
+        for entry in iter {
+            println!("file: {}", entry.name);
         }
     }
 }

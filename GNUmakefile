@@ -16,6 +16,8 @@ $(call USER_VARIABLE,EXT2_ROOT,ext2_root)
 
 override EXT2_IMAGE := ext2-$(KARCH).img
 
+override EXT2_PART_SIZE_MB = $(shell expr $(EXT2_SIZE_MB) - 2)
+
 # q35: AHCI port 1 (ide.0 = -hda, ide.2 = -cdrom)
 override EXT2_DRIVE_Q35 := \
 	-drive file=$(EXT2_IMAGE),format=raw,if=none,id=ext2disk \
@@ -26,11 +28,12 @@ override EXT2_DRIVE_PC := -drive file=$(EXT2_IMAGE),format=raw,if=ide,bus=0,unit
 
 override IMAGE_NAME := template-$(KARCH)
 
-$(EXT2_IMAGE): $(shell find $(EXT2_ROOT) 2>/dev/null)
+$(EXT2_IMAGE): GNUmakefile $(shell find $(EXT2_ROOT) 2>/dev/null)
 	mkdir -p $(EXT2_ROOT)
 	rm -f $@
 	dd if=/dev/zero of=$@ bs=1M count=$(EXT2_SIZE_MB)
-	mke2fs -q -F -t ext2 -b 1024 -L extdisk -E root_owner=0:0 -d $(EXT2_ROOT) $@
+	echo 'start=1MiB, size=$(EXT2_PART_SIZE_MB)MiB, type=linux, name=extdisk' | sfdisk -q --label gpt $@
+	mke2fs -q -F -t ext2 -b 1024 -L extdisk -E root_owner=0:0,offset=1048576 -d $(EXT2_ROOT) $@ $(EXT2_PART_SIZE_MB)M
 
 .PHONY: ext2
 ext2: $(EXT2_IMAGE)

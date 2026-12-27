@@ -60,7 +60,7 @@ impl Header {
 pub struct Entry {
     partition_type_guid: [u8; 16],
     unique_partition_guid: [u8; 16],
-    start_lba: u64,
+    pub start_lba: u64,
     end_lba: u64,
     attributes: u64,
     partition_name: [u8; 72],
