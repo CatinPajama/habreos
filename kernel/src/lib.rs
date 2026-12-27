@@ -15,6 +15,7 @@ pub mod block;
 pub mod gdt;
 pub mod gpt;
 pub mod interrupt;
+pub mod irq_mutex;
 pub mod keyboard;
 pub mod page;
 pub mod pic;

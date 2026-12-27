@@ -6,7 +6,6 @@ use core::{
     ops::{Add, DerefMut, Index, IndexMut},
 };
 use lazy_static::lazy_static;
-use spin::Mutex;
 
 use bitflags::bitflags;
 use limine::{
@@ -14,7 +13,7 @@ use limine::{
     response::MemoryMapResponse,
 };
 
-use crate::registers::cr3;
+use crate::{irq_mutex::IrqMutex, registers::cr3};
 
 #[repr(transparent)]
 #[derive(Clone, Copy)]
@@ -489,8 +488,8 @@ pub struct BitmapMemoryManager {
 }
 
 lazy_static! {
-    pub static ref BITMAP_MEMORY_MANAGER: Mutex<BitmapMemoryManager> =
-        Mutex::new(BitmapMemoryManager::new());
+    pub static ref BITMAP_MEMORY_MANAGER: IrqMutex<BitmapMemoryManager> =
+        IrqMutex::new(BitmapMemoryManager::new());
 }
 
 impl BitmapMemoryManager {

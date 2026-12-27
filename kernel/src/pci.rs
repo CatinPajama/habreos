@@ -7,11 +7,11 @@ use alloc::{collections::VecDeque, vec::Vec};
 use bitflags::bitflags;
 use bitpiece::{B3, B5, B7, bitpiece};
 use lazy_static::lazy_static;
-use spin::Mutex;
 
 use crate::{
     block::{BlockDevice, BlockError},
     interrupt::without_interrupts,
+    irq_mutex::IrqMutex,
     page::{BITMAP_MEMORY_MANAGER, FrameAllocator as _, PHYS_MEM_OFFSET, PageSize4KB, PhysFrame},
     port,
     userspace::{Pid, TASK_QUEUE},
@@ -409,7 +409,7 @@ pub struct Prdt {
 }
 
 lazy_static! {
-    pub static ref DISK_MANAGER: Mutex<Option<DiskManager<8>>> = Mutex::new(None);
+    pub static ref DISK_MANAGER: IrqMutex<Option<DiskManager<8>>> = IrqMutex::new(None);
 }
 
 pub fn init_prdt() -> &'static mut Prdt {

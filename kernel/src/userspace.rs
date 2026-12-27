@@ -8,13 +8,13 @@ use alloc::{
     boxed::Box,
     collections::{LinkedList, btree_map::BTreeMap, vec_deque::VecDeque},
 };
-use spin::Mutex;
 
 use crate::{
     block::BlockDevice,
     fs::{DirectoryEntryIterator, Ext2, ROOT_INODE},
     gdt::update_rsp0,
     gpt, halt, interrupt,
+    irq_mutex::IrqMutex,
     page::{
         BITMAP_MEMORY_MANAGER, MappedPage, PHYS_MEM_OFFSET, Page, PageSize4KB, PageTable,
         PageTableEntryFlags, PhysAddr, PhysFrame, VirtAddr, fresh_page_table_copy,
@@ -347,7 +347,7 @@ pub struct Scheduler {
     idle: LinkedList<Pid>, // could've used better DS but who cares
     current: Pid,
 }
-pub static TASK_QUEUE: Mutex<Scheduler> = Mutex::new(Scheduler::new());
+pub static TASK_QUEUE: IrqMutex<Scheduler> = IrqMutex::new(Scheduler::new());
 static mut CURRENT_TASK_KSTACK: u64 = 0;
 static mut SCRATCH_RAX: u64 = 0;
 static NEXT_PID: AtomicUsize = AtomicUsize::new(1);

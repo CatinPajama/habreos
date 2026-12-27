@@ -3,6 +3,7 @@ use core::{
     ptr::NonNull,
 };
 
+use crate::irq_mutex::{IrqMutex, IrqMutexGuard};
 use crate::page::{
     FrameAllocator, Page, PageSize4KB, PageTableEntryFlags, VirtAddr, active_level_4_table,
 };
@@ -10,17 +11,17 @@ pub const HEAP_START: usize = 0xFFFFFFFF40000000;
 pub const HEAP_SIZE: usize = 200 * 4096;
 
 pub struct Locked<A> {
-    inner: spin::Mutex<A>,
+    inner: IrqMutex<A>,
 }
 
 impl<A> Locked<A> {
     pub const fn new(inner: A) -> Self {
         Self {
-            inner: spin::Mutex::new(inner),
+            inner: IrqMutex::new(inner),
         }
     }
 
-    pub fn lock(&'_ self) -> spin::MutexGuard<'_, A> {
+    pub fn lock(&'_ self) -> IrqMutexGuard<'_, A> {
         self.inner.lock()
     }
 }

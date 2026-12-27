@@ -12,6 +12,10 @@ pub fn enable() {
     unsafe { asm!("sti") }
 }
 
+pub fn disable() {
+    unsafe { asm!("cli") }
+}
+
 pub fn are_interrupts_enabled() -> bool {
     let rflag = rflag::Rflag::read();
 
@@ -23,7 +27,7 @@ pub fn are_interrupts_enabled() -> bool {
 pub fn without_interrupts<F: FnOnce() -> R, R>(f: F) -> R {
     let interrupt_enabled = are_interrupts_enabled();
     if interrupt_enabled {
-        unsafe { asm!("cli") }
+        disable();
     }
     let result = f();
     if interrupt_enabled {
