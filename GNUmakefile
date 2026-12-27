@@ -11,7 +11,29 @@ $(call USER_VARIABLE,KARCH,x86_64)
 # Default user QEMU flags. These are appended to the QEMU command calls.
 $(call USER_VARIABLE,QEMUFLAGS,-m 2G)
 
+$(call USER_VARIABLE,EXT2_SIZE_MB,64)
+$(call USER_VARIABLE,EXT2_ROOT,ext2_root)
+
+override EXT2_IMAGE := ext2-$(KARCH).img
+
+# q35: AHCI port 1 (ide.0 = -hda, ide.2 = -cdrom)
+override EXT2_DRIVE_Q35 := \
+	-drive file=$(EXT2_IMAGE),format=raw,if=none,id=ext2disk \
+	-device ide-hd,drive=ext2disk,bus=ide.1
+
+# pc: legacy PIIX IDE, primary bus slave
+override EXT2_DRIVE_PC := -drive file=$(EXT2_IMAGE),format=raw,if=ide,bus=0,unit=1
+
 override IMAGE_NAME := template-$(KARCH)
+
+$(EXT2_IMAGE): $(shell find $(EXT2_ROOT) 2>/dev/null)
+	mkdir -p $(EXT2_ROOT)
+	rm -f $@
+	dd if=/dev/zero of=$@ bs=1M count=$(EXT2_SIZE_MB)
+	mke2fs -q -F -t ext2 -b 1024 -L extdisk -E root_owner=0:0 -d $(EXT2_ROOT) $@
+
+.PHONY: ext2
+ext2: $(EXT2_IMAGE)
 
 .PHONY: all
 all: $(IMAGE_NAME).iso
@@ -26,10 +48,12 @@ run: run-$(KARCH)
 run-hdd: run-hdd-$(KARCH)
 
 .PHONY: run-x86_64
-run-x86_64: edk2-ovmf $(IMAGE_NAME).iso
+run-x86_64: edk2-ovmf $(IMAGE_NAME).iso $(EXT2_IMAGE)
 	qemu-system-$(KARCH) \
 		-M pc \
+		-drive if=pflash,unit=0,format=raw,file=edk2-ovmf/ovmf-code-$(KARCH).fd,readonly=on \
 		-hda $(IMAGE_NAME).iso \
+		$(EXT2_DRIVE_PC) \
 		$(QEMUFLAGS)
 		
 .PHONY: debug
@@ -139,7 +163,9 @@ run-hdd-bios: $(IMAGE_NAME).hdd
 		$(QEMUFLAGS)
 
 edk2-ovmf:
-		curl -L https://github.com/osdev0/edk2-ovmf-nightly/releases/latest/download/edk2-ovmf.tar.gz | gunzip | tar -xf -
+	mkdir -p $@.tmp
+	curl -fL https://github.com/osdev0/edk2-ovmf-nightly-bins/releases/latest/download/edk2-ovmf-bins.tar.gz | tar -xzf - -C $@.tmp --strip-components=1
+	mv $@.tmp $@
 
 limine/limine:
 	rm -rf limine
@@ -163,7 +189,6 @@ ifeq ($(KARCH),x86_64)
 		--efi-boot boot/limine/limine-uefi-cd.bin \
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
 		iso_root -o $(IMAGE_NAME).iso
-	./limine/limine bios-install $(IMAGE_NAME).iso
 endif
 ifeq ($(KARCH),aarch64)
 	cp -v limine/limine-uefi-cd.bin iso_root/boot/limine/

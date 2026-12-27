@@ -8,18 +8,24 @@ extern crate alloc;
 use core::ops::DerefMut;
 use core::panic::PanicInfo;
 use habre::allocator::{ALLOCATOR, init_heap};
+use habre::block::BlockDevice;
+use habre::fs::test_iterator;
 use habre::page::{BITMAP_MEMORY_MANAGER, PHYS_MEM_OFFSET, fresh_page_table_copy};
-use habre::pci::{check_all_buses, init_prdt};
+use habre::pci::{AtaDisk, check_all_buses};
 use habre::registers::cr3;
 use habre::userspace::{init_syscalls, start_userspace};
-use habre::{halt, init};
+use habre::{gpt, halt, init};
 use habre::{interrupt, println};
 
 #[cfg(test)]
 use habre::test_runner;
 
 use limine::BaseRevision;
-use limine::request::MemoryMapRequest;
+use limine::request::{ExecutableCmdlineRequest, MemoryMapRequest};
+
+#[used]
+#[unsafe(link_section = ".requests")]
+static CMD: ExecutableCmdlineRequest = ExecutableCmdlineRequest::new();
 
 #[used]
 #[unsafe(link_section = ".requests")]
@@ -59,8 +65,6 @@ unsafe extern "C" fn kmain() -> ! {
         .get_response()
         .expect("no memory map from limine");
     println!("Welcome to habre");
-    #[cfg(test)]
-    test_main();
 
     let hhdm = HHDM_REQUEST.get_response().expect("no HHDM response");
 
@@ -79,19 +83,10 @@ unsafe extern "C" fn kmain() -> ! {
 
     init_heap(BITMAP_MEMORY_MANAGER.lock().deref_mut());
     ALLOCATOR.lock().init();
-    init_prdt();
     check_all_buses();
+
+    test_iterator();
     start_userspace();
     interrupt::enable();
     halt();
-    // println!("hi");
-    // let mut a = 0;
-    // loop {
-    //     println!("{}", a);
-    //     a += 1;
-    //     TASK_QUEUE.lock().run_next();
-    // }
-    // exec_fn_in_userspace(userspace_prog_2 as *const () as u64);
-    // println!("done");
-    // halt()
 }

@@ -1,0 +1,112 @@
+name: Run with QEMU VM
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qemu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build tools
+        run: |
+          rustup toolchain install nightly --profile minimal --target x86_64-unknown-none
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xorriso
+
+      - name: Build ISO, ext2 disk and firmware
+        run: |
+          mkdir -p ext2_root
+          echo "Hello from habre" > ext2_root/hello.txt
+          make all ext2 edk2-ovmf
+
+      # Same machine as `make run`. KVM stays off because the demo tasks pace
+      # themselves with busy loops and would scroll by too fast to read.
+      - name: Run with QEMU VM
+        id: qemu
+        uses: etchdroid/qemu-kvm-action@206f512b4352e4c5b2b4912f16a91bf0947ee78e # v2.1.0
+        with:
+          video-record: true
+          video-resolution: 1280x800
+          enable-kvm: false
+          cpu: qemu64
+          smp: 1
+          memory: 2048
+          flags: |
+            -M
+            pc
+            -display
+            gtk,show-menubar=off,zoom-to-fit=on
+            -drive
+            if=pflash,unit=0,format=raw,file=edk2-ovmf/ovmf-code-x86_64.fd,readonly=on
+            -drive
+            file=template-x86_64.iso,format=raw,if=ide,bus=0,unit=0
+            -drive
+            file=ext2-x86_64.img,format=raw,if=ide,bus=0,unit=1
+          run: sleep 45
+
+      # A panic or hang leaves a still picture, so fail if the end is frozen.
+      - name: Check that habre is still running
+        env:
+          VIDEO: ${{ steps.qemu.outputs.video-output }}
+        run: |
+          ffmpeg -hide_banner -nostdin -sseof -10 -i "$VIDEO" -vf freezedetect=n=0.0001:d=5 -f null - 2>&1 | tee freeze.log
+          if grep -q freeze_start freeze.log; then
+            echo "::error::The screen stopped changing: habre hung or panicked. See the recording artifact."
+            exit 1
+          fi
+
+      - name: Convert the recording
+        if: always() && steps.qemu.outputs.video-output != ''
+        env:
+          VIDEO: ${{ steps.qemu.outputs.video-output }}
+        run: |
+          mkdir -p recording
+          ffmpeg -hide_banner -nostdin -y -i "$VIDEO" -pix_fmt yuv420p -movflags +faststart recording/habre.mp4
+          ffmpeg -hide_banner -nostdin -y -i "$VIDEO" \
+            -vf "fps=8,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=32[p];[b][p]paletteuse=dither=none" \
+            recording/habre.gif
+
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.qemu.outputs.video-output != ''
+        with:
+          name: recording
+          path: recording/
+
+  # Keeps the GIF shown in the README current, on its own single-commit branch
+  # so recordings never pile up in the history of main.
+  publish:
+    needs: record
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: recording
+          path: recording
+
+      - name: Push to the recordings branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd recording
+          git init -q -b recordings
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add habre.gif habre.mp4
+          git commit -q -m "Recording of $GITHUB_SHA"
+          git push -f "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" recordings
