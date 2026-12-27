@@ -8,19 +8,16 @@ use alloc::{
     boxed::Box,
     collections::{LinkedList, btree_map::BTreeMap, vec_deque::VecDeque},
 };
+use spin::Mutex;
 
 use crate::{
-    block::BlockDevice,
-    fs::{DirectoryEntryIterator, Ext2, ROOT_INODE},
     gdt::update_rsp0,
-    gpt, halt, interrupt,
-    irq_mutex::IrqMutex,
+    interrupt,
     page::{
         BITMAP_MEMORY_MANAGER, MappedPage, PHYS_MEM_OFFSET, Page, PageSize4KB, PageTable,
         PageTableEntryFlags, PhysAddr, PhysFrame, VirtAddr, fresh_page_table_copy,
         translate_virt_addr_to_phys,
     },
-    pci::AtaDisk,
     println,
     registers::cr3::{self, Cr3Flags},
 };
@@ -112,14 +109,13 @@ unsafe fn handle_syscall() {
 pub enum SyscallNumber {
     Println = 1,
     Exit = 2,
-    Read = 3,
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn syscall_inner(
     arg1: u64,
     arg2: u64,
-    _arg3: u64,
+    arg3: u64,
     _arg4: u64,
     _arg5: u64,
     _arg6: u64,
@@ -131,37 +127,12 @@ extern "C" fn syscall_inner(
         println!("{}", unsafe { str::from_utf8_unchecked(slice) });
     } else if syscall == SyscallNumber::Exit as u64 {
         interrupt::without_interrupts(|| TASK_QUEUE.lock().exit_current());
-        halt();
-    } else if syscall == SyscallNumber::Read as u64 {
-        let fs = Ext2::new(AtaDisk::new(true).unwrap()).unwrap();
-        let root = fs.read_inode(ROOT_INODE).unwrap();
-
-        let buffer = fs.read_block(root.ptr.direct[0]).unwrap();
-        let iter = DirectoryEntryIterator {
-            buf: &buffer,
-            offset: 0,
-        };
-        for entry in iter {
-            println!("file: {}", entry.name);
-        }
-        let ata = AtaDisk::new(false).unwrap();
-        let header = match gpt::Header::new(&ata) {
-            Ok(header) => header,
-            Err(err) => {
-                println!("gpt: {}", err);
-                return;
-            }
-        };
-
-        let total = header.last_usable_block + 1; // read before `header` moves into the cursor
-        let block_size = ata.block_size() as u64;
-
-        let cursor = { gpt::Cursor::new(&ata, header) }.unwrap();
-
-        for (i, entry) in cursor.enumerate() {
-            // if Item is a Result, add: let entry = entry?;
-            entry.print(i + 1, total, block_size);
-        }
+    } else {
+        println!(
+            "{} {arg1} {arg2} {arg3} interrupt:{}",
+            syscall,
+            interrupt::are_interrupts_enabled()
+        );
     }
 }
 
@@ -200,6 +171,8 @@ pub fn userspace_prog_3() -> ! {
 pub fn jmp_to_usermode(code: u64, stack_end: u64) {
     const USER_CS: u64 = 0x33;
     const USER_SS: u64 = 0x2B;
+    println!("CODE IS {}", code);
+    println!("interrupt is {}", interrupt::are_interrupts_enabled());
     unsafe {
         core::arch::asm!(
             "push {ss}",
@@ -269,7 +242,7 @@ pub fn userspace_prog_1() -> ! {
 
             3:
                 mov rax, rbx
-
+                
                 syscall
 
                 mov rdx, rbx
@@ -344,10 +317,9 @@ pub struct Scheduler {
     tasks: BTreeMap<Pid, Task>,
     zombies: LinkedList<Pid>,
     ready: VecDeque<Pid>,
-    idle: LinkedList<Pid>, // could've used better DS but who cares
     current: Pid,
 }
-pub static TASK_QUEUE: IrqMutex<Scheduler> = IrqMutex::new(Scheduler::new());
+pub static TASK_QUEUE: Mutex<Scheduler> = Mutex::new(Scheduler::new());
 static mut CURRENT_TASK_KSTACK: u64 = 0;
 static mut SCRATCH_RAX: u64 = 0;
 static NEXT_PID: AtomicUsize = AtomicUsize::new(1);
@@ -363,9 +335,9 @@ impl Task {
         page_table: PhysFrame,
         mapped_page: MappedPage,
     ) -> Self {
-        let kstack = Box::new([0; 4 * 4096]);
-        let _krsp = kstack.as_ptr() as u64 + 4 * 4096;
-        let top = (kstack.as_ptr() as u64 + 4 * 4096_u64) & !0xF;
+        let kstack = Box::new([0; 4096]);
+        let _krsp = kstack.as_ptr() as u64 + 4096;
+        let top = (kstack.as_ptr() as u64 + 4096_u64) & !0xF;
         let krsp = top - core::mem::size_of::<Context>() as u64;
         unsafe {
             (krsp as *mut Context).write(Context {
@@ -405,7 +377,6 @@ impl Scheduler {
             tasks: BTreeMap::new(),
             ready: VecDeque::new(),
             zombies: LinkedList::new(),
-            idle: LinkedList::new(),
         }
     }
     pub fn add_task(&mut self, task: Task) {
@@ -413,26 +384,9 @@ impl Scheduler {
         self.tasks.insert(pid, task);
         self.ready.push_back(pid);
     }
-
-    pub fn current(&self) -> Pid {
-        self.current
-    }
     pub fn save_context(&mut self, rsp: u64) {
         self.tasks.entry(self.current).and_modify(|f| f.krsp = rsp);
     }
-
-    pub fn wake(&mut self, pid: Pid) {
-        let was_idle = self.is_idle(pid);
-        self.idle.retain(|p| *p != pid);
-        if was_idle && !self.ready.iter().any(|p| *p == pid) {
-            self.ready.push_back(pid);
-        }
-    }
-
-    pub fn is_idle(&self, pid: Pid) -> bool {
-        self.idle.iter().any(|p| *p == pid)
-    }
-
     pub fn run_next(&mut self) -> Option<u64> {
         let pid = self.ready.pop_front()?;
         self.ready.push_back(pid);
@@ -456,24 +410,10 @@ impl Scheduler {
         self.zombies.push_back(pid);
     }
 
-    pub fn mark_idle(&mut self) {
-        let pid = self.current;
-        self.ready.retain(|p| *p != pid);
-        self.idle.push_back(pid);
-    }
-
-    pub fn mark_idle_if_possible(&mut self) -> bool {
-        if self.ready.iter().any(|p| *p != self.current) {
-            self.mark_idle();
-            true
-        } else {
-            false
-        }
-    }
-
     pub fn clear_zombies(&mut self) {
         self.zombies.retain(|pid| {
             if *pid != self.current {
+                println!("removing pid {}", pid.0);
                 self.tasks.remove(pid);
                 false
             } else {
@@ -526,7 +466,7 @@ pub fn spawn_userspace_task(fn_virt_addr: u64, code_virt_base: u64, stack_virt_b
     {
         let mut guard = BITMAP_MEMORY_MANAGER.lock();
 
-        for i in 0..4 {
+        for i in 0..2 {
             let page = Page::<PageSize4KB>::new(VirtAddr(code_virt_base + i * 0x1000));
             page.map_page(
                 t4,
@@ -693,55 +633,8 @@ pub fn userspace_bounce() -> ! {
     }
 }
 
-pub fn userspace_read() -> ! {
-    unsafe {
-        asm!(
-            "
-                mov rax, 3          # syscall 3 = read
-                syscall
-
-                mov rax, 2          # syscall 2 = exit
-                xor rdi, rdi        # exit code 0
-                syscall
-
-            2:  jmp 2b
-            ",
-            options(noreturn)
-        );
-    }
-}
-pub fn userspace_reading_test() -> ! {
-    unsafe {
-        asm!(
-            "
-            2:
-                # 1. Println syscall (rax = 1)
-                mov rax, 1
-                lea rdi, [rip + 5f]
-                mov rsi, 15        # Length of 'im reading file'
-                syscall
-
-                # 2. Read syscall (rax = 3) -> marks task idle & yields
-                mov rax, 3
-                syscall
-
-                # If ever rescheduled, loop back
-                jmp 2b
-
-            5:  .ascii \"im reading file\"
-            ",
-            options(noreturn)
-        );
-    }
-}
-
 pub fn start_userspace() {
     spawn_userspace_task(userspace_bounce as *const () as u64, 0x400000, 0x800000);
     spawn_userspace_task(userspace_countdown as *const () as u64, 0x400000, 0x800000);
     spawn_userspace_task(userspace_fib as *const () as u64, 0x400000, 0x800000);
-    spawn_userspace_task(
-        userspace_reading_test as *const () as u64,
-        0x400000,
-        0x800000,
-    );
 }

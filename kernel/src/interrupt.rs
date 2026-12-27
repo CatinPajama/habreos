@@ -1,19 +1,17 @@
 use crate::keyboard::KEYBOARD;
-use crate::pci::DISK_MANAGER;
+use crate::page::PHYS_MEM_OFFSET;
+use crate::pci::PRDT;
 use crate::pic::PIC;
 use crate::registers::{cr2, rflag};
 use crate::userspace::TASK_QUEUE;
 use core::arch::{asm, naked_asm};
 
 use crate::{halt, println};
+use alloc::string::String;
 use lazy_static::lazy_static;
 
 pub fn enable() {
     unsafe { asm!("sti") }
-}
-
-pub fn disable() {
-    unsafe { asm!("cli") }
 }
 
 pub fn are_interrupts_enabled() -> bool {
@@ -24,16 +22,15 @@ pub fn are_interrupts_enabled() -> bool {
         .contains(rflag::RflagFlags::InterruptEnableFlag)
 }
 
-pub fn without_interrupts<F: FnOnce() -> R, R>(f: F) -> R {
+pub fn without_interrupts<F: FnOnce()>(f: F) {
     let interrupt_enabled = are_interrupts_enabled();
     if interrupt_enabled {
-        disable();
+        unsafe { asm!("cli") }
     }
-    let result = f();
+    f();
     if interrupt_enabled {
         enable();
     }
-    result
 }
 
 #[repr(C)]
@@ -67,7 +64,6 @@ enum InterruptVectorNumber {
     Keyboard = 0x21,
     PageFault = 0xE,
     AtaDma = 0x2E,
-    AtaDma2 = 0x2F,
 }
 impl Idt {
     fn new() -> Self {
@@ -104,7 +100,6 @@ impl Idt {
             ata_handler as *const () as u64,
             0x8E00,
         );
-
         idt
     }
     fn add(&mut self, vector: InterruptVectorNumber, fptr: u64, options: u16) {
@@ -149,18 +144,31 @@ extern "x86-interrupt" fn breakpoint_handler(stack_frame: InterruptStackFrame) {
     println!("Breakpoint \n{:#?}", stack_frame);
 }
 
-extern "x86-interrupt" fn ata_handler(_stack_frame: InterruptStackFrame) {
-    let mut guard = DISK_MANAGER.lock();
-
-    let disk_manager = guard.as_mut().unwrap();
-
-    let disk_request = disk_manager
-        .complete_current()
-        .expect("ATA interrupt with no pending request");
-    disk_manager.reset();
-    TASK_QUEUE.lock().wake(disk_request.pid);
-    let _ = disk_manager.start_dma();
-    PIC.lock().pic_send_eoi(0x20);
+extern "x86-interrupt" fn ata_handler(stack_frame: InterruptStackFrame) {
+    println!("Breakpoint \n{:#?}", stack_frame);
+    let mut addr = 0;
+    without_interrupts(|| {
+        let guard = PRDT.lock();
+        addr = guard.as_ref().expect("PRDT not initialized").prds[0].phy_addr;
+    });
+    let str = unsafe {
+        core::slice::from_raw_parts(
+            (addr as u64 + PHYS_MEM_OFFSET.get_unchecked()) as *const u8,
+            50,
+        )
+    };
+    str.chunks(16).for_each(|c| {
+        println!(
+            "{}",
+            c.iter()
+                .map(|&b| if (0x20..0x7f).contains(&b) {
+                    b as char
+                } else {
+                    '.'
+                })
+                .collect::<String>()
+        )
+    });
 }
 
 #[unsafe(naked)]
@@ -184,8 +192,13 @@ extern "C" fn switch_task(rsp: u64) -> u64 {
     PIC.lock().pic_send_eoi(0x20);
 
     TASK_QUEUE.lock().clear_zombies();
+    let rsp = TASK_QUEUE
+        .lock()
+        .run_next()
+        .expect("no process in the queue");
 
-    TASK_QUEUE.lock().run_next().unwrap_or(rsp)
+    // println!("switching task {rsp}");
+    rsp
 }
 
 extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStackFrame) {

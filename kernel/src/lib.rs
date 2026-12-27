@@ -1,7 +1,6 @@
 #![no_std]
 #![cfg_attr(test, no_main)]
 #![feature(custom_test_frameworks)]
-#![feature(linked_list_retain)]
 #![feature(naked_functions_rustic_abi)]
 #![feature(abi_x86_interrupt)]
 #![test_runner(crate::test_runner)]
@@ -11,11 +10,8 @@ extern crate alloc;
 use crate::port::Port;
 use core::{arch::asm, panic::PanicInfo};
 pub mod allocator;
-pub mod block;
 pub mod gdt;
-pub mod gpt;
 pub mod interrupt;
-pub mod irq_mutex;
 pub mod keyboard;
 pub mod page;
 pub mod pic;
@@ -25,7 +21,6 @@ mod serial;
 pub mod userspace;
 // pub mod vga_buffer;
 pub mod framebuffer;
-pub mod fs;
 pub mod pci;
 
 use crate::{gdt::GDT, interrupt::IDT, pic::PIC};

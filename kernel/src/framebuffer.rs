@@ -5,7 +5,9 @@ use core::{
 };
 use lazy_static::lazy_static;
 use limine::request::FramebufferRequest;
-use noto_sans_mono_bitmap::{FontWeight, RasterHeight, get_raster};
+use noto_sans_mono_bitmap::{
+    FontWeight, RasterHeight, get_raster,
+};
 use spin::Mutex;
 
 const SCROLL_DELAY: i32 = 100000;
@@ -108,10 +110,7 @@ impl FrameBufferWriter {
             '\n' => self.newline(),
             '\r' => self.cr(),
             c => {
-                // don't panic on a missing glyph: WRITER is locked here, so the
-                // panic handler's println! would deadlock
                 let raster = get_raster(c, self.font_weight, self.raster_height)
-                    .or_else(|| get_raster('?', self.font_weight, self.raster_height))
                     .expect("Unable to get raster for the character");
 
                 if self.xpos + raster.width() >= self.width {
