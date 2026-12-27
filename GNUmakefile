@@ -163,7 +163,9 @@ run-hdd-bios: $(IMAGE_NAME).hdd
 		$(QEMUFLAGS)
 
 edk2-ovmf:
-		curl -L https://github.com/osdev0/edk2-ovmf-nightly/releases/latest/download/edk2-ovmf.tar.gz | gunzip | tar -xf -
+	mkdir -p $@.tmp
+	curl -fL https://github.com/osdev0/edk2-ovmf-nightly-bins/releases/latest/download/edk2-ovmf-bins.tar.gz | tar -xzf - -C $@.tmp --strip-components=1
+	mv $@.tmp $@
 
 limine/limine:
 	rm -rf limine
